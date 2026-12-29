@@ -396,7 +396,10 @@ impl<R: Read> Read for ResponseBudget<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         use std::io::{Error, ErrorKind};
         if self.remaining == 0 || std::time::Instant::now() >= self.deadline {
-            return Err(Error::new(ErrorKind::InvalidData, "PN532 response budget exceeded"));
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "PN532 response budget exceeded",
+            ));
         }
         let n = buf.len().min(self.remaining);
         let count = self.port.read(&mut buf[..n])?;
@@ -588,7 +591,8 @@ mod tests {
     #[test]
     fn noise_and_repeated_acks_share_one_read_budget() {
         for bytes in [vec![1; 2048], PN532_ACK_FRAME.repeat(200)] {
-            let mut scanner = Pn532Scanner::new(FakeSerial::with_reads(bytes), "reader".into(), 100);
+            let mut scanner =
+                Pn532Scanner::new(FakeSerial::with_reads(bytes), "reader".into(), 100);
             let err = scanner.send_command(2, &[]).unwrap_err();
             assert!(err.to_string().contains("budget exceeded"));
             assert_eq!(scanner.port.reads.position(), 1024);
@@ -799,7 +803,13 @@ mod tests {
             0x44,
             0x20,
             0x07,
-            0x04, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60,
+            0x04,
+            0x10,
+            0x20,
+            0x30,
+            0x40,
+            0x50,
+            0x60,
             0x06,
             0x75,
             0x77,

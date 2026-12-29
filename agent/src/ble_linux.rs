@@ -1,9 +1,15 @@
 //! Linux HCI transport for an exclusively assigned, already powered adapter.
 use crate::ble::{Advertisement, Radio};
 use crate::hardware::{HardwareError, HardwareResult};
-use std::{fs::File, io::{self, Read}, mem, os::fd::RawFd, time::{Duration, Instant}};
 use std::collections::BTreeSet;
 use std::sync::Mutex;
+use std::{
+    fs::File,
+    io::{self, Read},
+    mem,
+    os::fd::RawFd,
+    time::{Duration, Instant},
+};
 
 static OWNERS: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
 
@@ -16,12 +22,17 @@ impl LinuxRadio {
     /// Reserve the dedicated advertising adapter. Never touch the audio controller.
     pub fn new(index: u16, audio_index: Option<u16>) -> HardwareResult<Self> {
         if index == u16::MAX || Some(index) == audio_index {
-            return Err(HardwareError::Driver("select a dedicated BLE adapter".into()));
+            return Err(HardwareError::Driver(
+                "select a dedicated BLE adapter".into(),
+            ));
         }
         if !OWNERS.lock().unwrap().insert(index) {
             return Err(HardwareError::Driver("BLE adapter already reserved".into()));
         }
-        Ok(Self { index, socket: None })
+        Ok(Self {
+            index,
+            socket: None,
+        })
     }
 }
 
@@ -49,8 +60,11 @@ impl Radio for LinuxRadio {
             } else {
                 Ok(())
             };
-            if result.and_then(|_| device.set_advertising_data(next.bytes()))
-                .and_then(|_| device.set_advertising_enable(true)).is_ok() {
+            if result
+                .and_then(|_| device.set_advertising_data(next.bytes()))
+                .and_then(|_| device.set_advertising_enable(true))
+                .is_ok()
+            {
                 return Ok(());
             }
             // Some controllers require a fresh initialization after a data change.
@@ -74,7 +88,6 @@ impl Drop for LinuxRadio {
         OWNERS.lock().unwrap().remove(&self.index);
     }
 }
-
 
 const AF_BLUETOOTH: libc::c_int = 31;
 const BTPROTO_HCI: libc::c_int = 1;
@@ -240,7 +253,6 @@ impl HciSocket {
         self.send_command(opcode(OGF_LE_CTL, OCF_LE_SET_ADV_DATA), &params)
     }
 
-
     fn set_advertising_enable(&self, enabled: bool) -> HardwareResult<()> {
         let params = [if enabled { 1 } else { 0 }];
         let opcode = opcode(OGF_LE_CTL, OCF_LE_SET_ADVERTISE_ENABLE);
@@ -259,7 +271,6 @@ impl HciSocket {
     }
 
     fn command_response(&self, opcode: u16, params: &[u8]) -> HardwareResult<u8> {
-
         let mut packet = Vec::with_capacity(params.len() + 4);
         packet.push(HCI_COMMAND_PKT);
         packet.extend_from_slice(&opcode.to_le_bytes());
@@ -294,7 +305,9 @@ impl HciSocket {
         let deadline = Instant::now() + Duration::from_millis(500);
         loop {
             if Instant::now() >= deadline {
-                return Err(HardwareError::Driver("HCI response deadline expired".into()));
+                return Err(HardwareError::Driver(
+                    "HCI response deadline expired".into(),
+                ));
             }
             let read = unsafe {
                 libc::read(
@@ -340,7 +353,6 @@ fn advertising_interval_units(advertising_interval: Duration) -> u16 {
     units as u16
 }
 
-
 fn random_static_address() -> HardwareResult<[u8; 6]> {
     let mut address = [0u8; 6];
     File::open("/dev/urandom")
@@ -353,7 +365,6 @@ fn random_static_address() -> HardwareResult<[u8; 6]> {
     }
     Ok(address)
 }
-
 
 fn command_status(packet: &[u8], expected_opcode: u16) -> Option<u8> {
     if packet.len() < 7 || packet.len() != 3 + packet[2] as usize || packet[0] != HCI_EVENT_PKT {
@@ -414,6 +425,6 @@ mod tests {
         assert_eq!(command_status(&ok, 0x200a), Some(0));
         assert_eq!(command_status(&ok, 0x2008), None);
         assert_eq!(command_status(&ok[..6], 0x200a), None);
-        assert_eq!(command_status(&[4,15,4,12,1,10,32], 0x200a), Some(12));
+        assert_eq!(command_status(&[4, 15, 4, 12, 1, 10, 32], 0x200a), Some(12));
     }
 }

@@ -1,6 +1,6 @@
 use crate::hardware::{AudioOutput, HardwareError, HardwareResult};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -85,7 +85,8 @@ impl ManifestAudioOutput {
             current: None,
             current_asset_id: None,
             play_count: 0,
-            last_error: None, worker_error: Default::default(),
+            last_error: None,
+            worker_error: Default::default(),
         })
     }
 
@@ -141,7 +142,11 @@ impl ManifestAudioOutput {
     }
 
     fn reap_current(&mut self) {
-        if self.current.as_ref().is_some_and(|(_, worker)| worker.is_finished()) {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|(_, worker)| worker.is_finished())
+        {
             self.stop_current();
         }
     }
@@ -183,7 +188,9 @@ impl ManifestAudioOutput {
 }
 
 impl AudioOutput for ManifestAudioOutput {
-    fn stop(&mut self) { self.stop_current(); }
+    fn stop(&mut self) {
+        self.stop_current();
+    }
 
     fn play_asset(
         &mut self,
@@ -213,8 +220,11 @@ impl AudioOutput for ManifestAudioOutput {
             self.last_error = Some(err.to_string());
         })?;
         let (stop, receiver) = std::sync::mpsc::channel::<()>();
-        let limit = params.get("duration_ms").and_then(Value::as_u64)
-            .filter(|ms| *ms > 0).map(std::time::Duration::from_millis);
+        let limit = params
+            .get("duration_ms")
+            .and_then(Value::as_u64)
+            .filter(|ms| *ms > 0)
+            .map(std::time::Duration::from_millis);
         let start = std::time::Instant::now();
         // Each worker owns its player. A stale deadline cannot kill a newer cue.
         self.worker_error = Default::default();
@@ -240,7 +250,9 @@ impl AudioOutput for ManifestAudioOutput {
                 }
                 let poll = Duration::from_millis(50);
                 let wait = limit.map_or(poll, |d| d.saturating_sub(start.elapsed()).min(poll));
-                if wait.is_zero() || !matches!(receiver.recv_timeout(wait), Err(RecvTimeoutError::Timeout)) {
+                if wait.is_zero()
+                    || !matches!(receiver.recv_timeout(wait), Err(RecvTimeoutError::Timeout))
+                {
                     let _ = child.kill();
                     let _ = child.wait();
                     return;
@@ -256,7 +268,10 @@ impl AudioOutput for ManifestAudioOutput {
     }
 
     fn health_snapshot(&self) -> Value {
-        let playing = self.current.as_ref().is_some_and(|(_, worker)| !worker.is_finished());
+        let playing = self
+            .current
+            .as_ref()
+            .is_some_and(|(_, worker)| !worker.is_finished());
         json!({
             "configured": self.config.enabled,
             "connected": null,
@@ -329,10 +344,18 @@ mod tests {
         fs::create_dir_all(&temp).unwrap();
         fs::write(temp.join("input"), b"test").unwrap();
         let manifest_path = temp.join("manifest.json");
-        fs::write(&manifest_path, json!({"assets": [{"id":"sample", "path":"input"}]}).to_string()).unwrap();
+        fs::write(
+            &manifest_path,
+            json!({"assets": [{"id":"sample", "path":"input"}]}).to_string(),
+        )
+        .unwrap();
         let mut output = ManifestAudioOutput::open(AudioOutputConfig {
-            enabled: true, asset_dir: temp.clone(), manifest_path, player: "/bin/false".into(),
-        }).unwrap();
+            enabled: true,
+            asset_dir: temp.clone(),
+            manifest_path,
+            player: "/bin/false".into(),
+        })
+        .unwrap();
         output.play_asset("sample", &BTreeMap::new()).unwrap();
         let (_stop, worker) = output.current.take().unwrap();
         worker.join().unwrap();
@@ -346,12 +369,22 @@ mod tests {
     #[test]
     fn rejected_replacement_preserves_current_audio() {
         let (stop, rx) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || { let _ = rx.recv(); });
+        let worker = std::thread::spawn(move || {
+            let _ = rx.recv();
+        });
         let mut output = ManifestAudioOutput {
-            config: AudioOutputConfig { enabled: true, asset_dir: PathBuf::new(),
-                manifest_path: PathBuf::new(), player: "unused".into() },
-            manifest: AudioManifest { assets: vec![] }, current: Some((stop, worker)),
-            current_asset_id: Some("live".into()), play_count: 1, last_error: None, worker_error: Default::default(),
+            config: AudioOutputConfig {
+                enabled: true,
+                asset_dir: PathBuf::new(),
+                manifest_path: PathBuf::new(),
+                player: "unused".into(),
+            },
+            manifest: AudioManifest { assets: vec![] },
+            current: Some((stop, worker)),
+            current_asset_id: Some("live".into()),
+            play_count: 1,
+            last_error: None,
+            worker_error: Default::default(),
         };
         assert!(output.play_asset("missing", &BTreeMap::new()).is_err());
         assert_eq!(output.health_snapshot()["current_asset_id"], "live");

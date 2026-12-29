@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-rc.3
+
+- Share per-port timeout recovery and suppress unchanged scaled output before compression. Startup uses immediate blackout. Scheduled playback health separates strip and power counters.
+- Keep one BLE timer worker per broadcaster. Rust 1.87 or newer is required.
+- Add three hardware-free examples and an integration guide. Test minimum Python and quest versions. Graph v1 and receiver wire v2 are unchanged.
+
 ## 0.1.0-rc.2
 
 - Process due input before flushing queued frames and skip redundant graph ticks on empty polls.

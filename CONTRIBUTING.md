@@ -21,7 +21,7 @@ cargo test --manifest-path agent/Cargo.toml --all-features
 cargo test --manifest-path agent/Cargo.toml --no-default-features
 ```
 
-Run `sh verify.sh` to test the committed revision in a temporary directory. For uncommitted changes, use the individual commands above. CI also installs the Python wheel in isolation and compiles both Nano variants.
+Run `sh verify.sh` to test the committed revision in a temporary directory. With a source archive it tests the extracted files. For uncommitted changes, use the individual commands above. CI also installs the Python wheel in isolation and compiles all three Nano variants.
 
 ## Before opening a pull request
 

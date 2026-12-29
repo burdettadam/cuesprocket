@@ -4,9 +4,9 @@ At 15 frames per second, a host has 66.67 ms to deliver each update. One board d
 
 I put the timeline on the host. It derives both outputs from the same elapsed time, selects the current row after a stall and waits for a matching acknowledgement from each receiver. Repeated values can be suppressed within the refresh window. Cancellation sends an immediate blackout. A receiver that stops hearing valid frames has its own watchdog.
 
-## One bench run
+## Wire v2 bench run (rc.1)
 
-A 64-bit Linux Raspberry Pi host used the same agent source, Python encoder and receiver header as this candidate with two USB Nano controllers, a PN532 reader and separate Bluetooth adapters for speaker playback and experimental advertising. The host application and installation-specific firmware wrappers are external. The shared receiver and packet encoder are in this repository.
+A 64-bit Linux Raspberry Pi host used the same agent source, Python encoder and receiver header as rc.1 with two USB Nano controllers, a PN532 reader and separate Bluetooth adapters for speaker playback and experimental advertising. The host application and installation-specific firmware wrappers are external. The shared receiver and packet encoder are in this repository.
 
 | Observation | Result | Method |
 | --- | ---: | --- |
@@ -17,6 +17,16 @@ A 64-bit Linux Raspberry Pi host used the same agent source, Python encoder and 
 | Corrupt frame | No acknowledgement on either port | One altered checksum per board followed by 45 acknowledged black frames per board |
 
 The slowest pair left 13.35 ms in that interval. These figures describe one setup. The reply measures serial handling. It cannot establish when a person saw light, heard sound or received a wearable effect. Long-run jitter and synchronization across hosts remain unmeasured.
+
+## Long run with an external host (rc.2)
+
+Two physical controllers ran 4,530 positions in 302 seconds. The test discarded a strip reply at 214 seconds during a short 44.1 kHz Bluetooth audio clip. The strip resumed at 3212 after timing out at 3210. Power kept advancing. Both reached 4529 and acknowledged blackout. The external host owned recovery in rc.2. Audio played only around the injected loss.
+
+## Why recovery moved into the library
+
+One lost receipt used to stop unrelated devices. Replaying missed rows would shift the end of the show. A cancellation barrier establishes a known state on one receiver and lets it rejoin the current position. The rc.3 scheduler and host share that state machine. A disconnected serial device still requires transport recovery.
+
+The independent gating test uses 15 rows with constant RGB and changing power. The strip sends five packets (400 bytes) instead of fifteen (1,200 bytes), excluding startup and shutdown. Power still receives all 15 updates. Savings depend on the content. Run python3 -m unittest discover -s scenes for this synthetic case and the virtual-hour test.
 
 ## Repeat the experiment
 

@@ -1,0 +1,12 @@
+[package]
+name = "station-example"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+ble = ["cuesprocket-agent/ble"]
+
+[dependencies]
+cuesprocket-agent = { path = "../../agent" }
+serde_json = "1"

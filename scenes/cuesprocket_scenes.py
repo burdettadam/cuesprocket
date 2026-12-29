@@ -121,12 +121,20 @@ def _packed(rgb):
 
 def packet(row: bytes, tx: bool, *, profile=NANO_V2, seq=0, delay_ms=0, cancel=False, compress=True) -> bytes:
     """Encode one row for the power bridge (tx=True) or strip (False)."""
+    return _encode(_scaled(row, tx, profile), tx, seq, delay_ms, cancel, compress)
+
+
+def _scaled(row, tx, profile):
     if len(row) != profile.layout.stride:
         raise ValueError("expected one complete frame")
     if tx:
         data = bytes([min(row[-1], profile.power_limit) >> 1])
     else:
         data = row[:profile.active_pixels * 3].translate(profile._scale).ljust(profile.layout.stride - 1, b'\0')
+    return data
+
+
+def _encode(data, tx, seq, delay_ms, cancel, compress):
     if type(seq) is not int or not 0 <= seq < 16384 or type(delay_ms) is not int or not 0 <= delay_ms <= 127:
         raise ValueError('invalid sequence or deadline')
     if cancel and (delay_ms or any(data)):
@@ -289,6 +297,107 @@ class FrameGate:
         return True
 
 
+class Timing:
+    """Bounded, one-millisecond buckets. Percentiles saturate at 100 ms."""
+    def __init__(self):
+        self.bins = [0] * 101
+        self.count = self.maximum = 0
+
+    def add(self, ns):
+        ns = max(0, int(ns))
+        self.count += 1
+        self.maximum = max(self.maximum, ns)
+        self.bins[min(100, (ns + 999999) // 1000000)] += 1
+
+    def report(self):
+        left = (self.count * 95 + 99) // 100
+        for bucket, count in enumerate(self.bins):
+            left -= count
+            if left <= 0:
+                return dict(samples=self.count, max_ns=self.maximum, p95_ms=bucket)
+
+
+class FrameLink:
+    """One receiver. Deadlines use monotonic seconds. Only a matching ACK
+    can release the cancellation barrier. The caller supplies live rows.
+    """
+    def __init__(self, tx, profile=NANO_V2):
+        self.tx, self.profile = tx, profile
+        self.serial_seq = self.misses = self.resyncs = self.failures = 0
+        self.latency = Timing()
+        self.begin()
+
+    def begin(self):
+        self.expected = self.queued = None
+        self.partial = b''
+        self.deadline = self.consecutive = 0
+        self.stopping = self.recovering = self.abandoned = False
+        self.gate = FrameGate()
+
+    def health(self):
+        return dict(sent=self.gate.sent, suppressed=self.gate.skipped,
+                    timeouts=self.misses, recoveries=self.resyncs,
+                    failures=self.failures, abandoned=self.abandoned,
+                    acknowledgement=self.latency.report())
+
+    def prepare(self, row, now, cancel=False):
+        value = _scaled(row, self.tx, self.profile)
+        if not cancel and not self.gate.due(value, round(now * 1e9)):
+            return None
+        delay = 0 if cancel else _delay(self.profile)
+        frame = _encode(value, self.tx, self.serial_seq, delay, cancel, True)
+        self.serial_seq = (self.serial_seq + 1) % 16384
+        self.expected = acknowledgement(frame).strip()
+        self.sent_at = now
+        self.deadline = now + .1
+        return frame
+
+    def barrier(self, now, resume=False):
+        self.stopping, self.recovering = True, resume
+        self.queued = None
+        self.retries = 2
+        return self.prepare(self.profile.layout.blackout, now, True)
+
+    def expire(self, now):
+        if not self.expected or now < self.deadline:
+            return None
+        self.misses += 1
+        if self.stopping:
+            if self.retries:
+                self.retries -= 1
+                return self.prepare(self.profile.layout.blackout, now, True)
+            self.expected = None
+            self.deadline = 0
+            self.stopping = self.recovering = False
+        else:
+            self.consecutive += 1
+            if self.consecutive <= 2:
+                return self.barrier(now, True)
+        self.abandoned = True
+        self.failures += 1
+        if self.expected:
+            return self.barrier(now)
+        return None
+
+    def accept(self, line, now):
+        if not self.expected or line != self.expected:
+            return False
+        self.latency.add((now - self.sent_at) * 1e9)
+        self.expected = None
+        self.deadline = 0
+        if self.recovering:
+            self.resyncs += 1
+            self.gate.last = None
+        else:
+            self.consecutive = 0
+        self.stopping = self.recovering = False
+        return True
+
+
+def _delay(profile):
+    return (profile.layout.stride + 7) * 10000 // 115200 + 4
+
+
 class BinaryPlayer:
     """Single-writer bridge to two dedicated CueReceiver serial ports.
 
@@ -314,10 +423,10 @@ class BinaryPlayer:
         self.state = 'ready'
         self.attempts = self.recoveries = 0
         self.last_ack_ns = None
-        self.sequence = 0
-        self.gate = FrameGate()
+        self.links = [FrameLink(tx, profile) for tx in (False, True)]
         self.pending = []
-        self.queued = None
+        self.lateness = Timing()
+        self.scheduled = self.skipped = 0
         try:
             self._prepare()
         except OSError as fault:
@@ -325,7 +434,9 @@ class BinaryPlayer:
 
     def health(self):
         return dict(state=self.state, attempts=self.attempts, recoveries=self.recoveries,
-                    last_ack_ns=self.last_ack_ns, next_sequence=self.sequence, sent=self.gate.sent, skipped=self.gate.skipped)
+                    last_ack_ns=self.last_ack_ns,
+                    scheduled=self.scheduled, skipped=self.skipped, lateness=self.lateness.report(),
+                    strip=self.links[0].health(), power=self.links[1].health())
 
     def _prepare(self):
         if len(self._ports) != 2 or self._ports[0] is self._ports[1]:
@@ -341,14 +452,15 @@ class BinaryPlayer:
 
     @property
     def latch_ms(self):
-        return (self.profile.layout.stride + 7) * 10000 // 115200 + 4
+        return _delay(self.profile)
 
     def _write_pair(self, row, cancel=False):
         # Schedule both latches relative to the first byte on each link.
         delay = 0 if cancel else self.latch_ms
-        frames = [packet(row, tx, profile=self.profile, seq=self.sequence,
-                         delay_ms=delay, cancel=cancel) for tx in (False, True)]
-        self.sequence = (self.sequence + 1) % 16384
+        frames = [packet(row, link.tx, profile=self.profile, seq=link.serial_seq,
+                         delay_ms=delay, cancel=cancel) for link in self.links]
+        for link in self.links:
+            link.serial_seq = (link.serial_seq + 1) % 16384
         for port, data in zip(self._ports, frames):
             if port.write(data) != len(data):
                 raise OSError('short serial write')
@@ -361,39 +473,46 @@ class BinaryPlayer:
         self.last_ack_ns = monotonic_ns()
 
     def pump(self, now, row=None):
-        # One in-flight pair, one replaceable row. Never replay a backlog.
-        if row is not None:
-            self.queued = row
+        # Service both ports independently. Keep at most the latest live row.
+        seconds = now / 1e9
+        self.pending = []
         try:
+            for port, link in zip(self._ports, self.links):
+                if row is not None and not link.abandoned:
+                    link.queued = row
+                if link.expected:
+                    size = len(link.expected) + 2 - len(link.partial)
+                    available = getattr(port, 'in_waiting', max(1, size))
+                    if available:
+                        link.partial += port.read(min(available, max(1, size)))
+                        if len(link.partial) > 48 or (link.partial and not link.partial.startswith(b'@')):
+                            raise OSError('invalid frame acknowledgement')
+                        if b'\n' in link.partial:
+                            line, link.partial = link.partial.split(b'\n', 1)
+                            if link.accept(line.rstrip(b'\r'), seconds):
+                                self.last_ack_ns = now
+                frame = link.expire(seconds)
+                if frame is None and not link.expected and not link.abandoned and link.queued is not None:
+                    frame = link.prepare(link.queued, seconds)
+                    link.queued = None
+                if frame is not None:
+                    if port.write(frame) != len(frame):
+                        raise OSError('short serial write')
+                if link.expected:
+                    self.pending.append((port, link))
             if self.pending:
-                remaining = []
-                for port, expected in self.pending:
-                    available = getattr(port, 'in_waiting', len(expected))
-                    data = port.read(min(available, len(expected))) if available else b''
-                    if not expected.startswith(data):
-                        raise OSError('incorrect frame acknowledgement')
-                    if data != expected:
-                        remaining.append((port, expected[len(data):]))
-                self.pending = remaining
-                if remaining:
-                    if now >= self.deadline:
-                        raise OSError('frame acknowledgement timeout')
-                    return
-                self.last_ack_ns = now
-            if self.queued is not None:
-                value, self.queued = self.queued, None
-                if self.gate.due(value, now):
-                    self.pending = self._write_pair(value)
-                    self.deadline = now + 100_000_000
+                self.deadline = min(round(link.deadline * 1e9) for _, link in self.pending)
+                self.deadline = max(now + 1, self.deadline)
         except OSError as fault:
-            self.pending, self.queued = [], None
-            self.gate.last = None
+            self.pending = []
+            for link in self.links:
+                link.begin()
             self._recover(fault)
 
     def _disconnect(self):
         for tx, port in enumerate(self._ports):
             try:
-                port.write(packet(self.profile.layout.blackout, bool(tx), profile=self.profile, seq=self.sequence, cancel=True))
+                port.write(packet(self.profile.layout.blackout, bool(tx), profile=self.profile, seq=self.links[tx].serial_seq, cancel=True))
             except Exception:
                 pass
             if self._reopen is not None:
@@ -430,7 +549,7 @@ class BinaryPlayer:
     def _deliver(self, row, final):
         try:
             if final:
-                self.pending, self.queued = [], None
+                self.pending = []
                 for attempt in range(3):
                     try:
                         for port in self._ports:
@@ -554,7 +673,10 @@ def play(player, audio, *, poll=lambda: None, cancelled=lambda: False,
             return None
         try:
             # Establish a known output state before the speaker pre-roll.
-            player._deliver(player.profile.layout.blackout, False)
+            try:
+                player._send(player.profile.layout.blackout, True)
+            except OSError as fault:
+                player._recover(fault)
             per_node = isinstance(audio, NodeAudio)
             if per_node:
                 audio.select(player._scene.node, player._scene.visit, 0)
@@ -565,6 +687,7 @@ def play(player, audio, *, poll=lambda: None, cancelled=lambda: False,
             # Pre-stage the first output so the receiver latch consumes lead time.
             advance = min(player.profile.audio_lead_ms, player.latch_ms) * 1_000_000
             due = epoch - advance
+            last_visit, last_frame = 0, -1
             render_at = epoch
             staged = False
             while not cancelled():
@@ -618,6 +741,12 @@ def play(player, audio, *, poll=lambda: None, cancelled=lambda: False,
                     staged = False
                     fps = scene.layout.fps
                     frame = scene.layout.frame_index(elapsed - scene.started_ns)
+                    if last_visit != scene.visit:
+                        last_visit, last_frame = scene.visit, -1
+                    player.scheduled += 1
+                    player.skipped += max(0, frame - last_frame - 1)
+                    last_frame = frame
+                    player.lateness.add(elapsed - scene.started_ns - (frame * 1_000_000_000 + fps - 1) // fps)
                     render_at = epoch + scene.started_ns + ((frame + 1) * 1_000_000_000 + fps - 1) // fps
                 else:
                     player.pump(now)

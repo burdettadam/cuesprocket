@@ -1,19 +1,19 @@
 //! Offline scene scheduling and device contracts. Optional drivers are feature-gated.
-#[cfg(feature = "rfid")]
-pub mod pn532;
+#[cfg(feature = "audio")]
+pub mod audio;
 #[cfg(feature = "ble")]
 pub mod ble;
-#[cfg(feature = "ble")]
-pub mod magicband;
 #[cfg(all(feature = "ble", target_os = "linux"))]
 pub mod ble_linux;
 #[cfg(all(feature = "ble", target_os = "linux"))]
 pub mod catalog;
 pub mod clock_sync;
+#[cfg(feature = "ble")]
+pub mod magicband;
+#[cfg(feature = "rfid")]
+pub mod pn532;
 pub mod scene;
 pub mod wire;
-#[cfg(feature = "audio")]
-pub mod audio;
 
 pub mod hardware {
     use serde_json::{json, Value};
@@ -112,8 +112,11 @@ pub mod hardware {
     }
 
     pub trait BandEffectEmitter: Send {
-        fn emit_effect(&mut self, effect: &str, params: &BTreeMap<String, Value>)
-        -> HardwareResult<()>;
+        fn emit_effect(
+            &mut self,
+            effect: &str,
+            params: &BTreeMap<String, Value>,
+        ) -> HardwareResult<()>;
 
         fn health_snapshot(&self) -> Value {
             json!({"status": "unknown"})

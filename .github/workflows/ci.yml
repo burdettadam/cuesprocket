@@ -29,6 +29,8 @@ jobs:
           py="$RUNNER_TEMP/consumer/bin/python"
           "$py" -m pip wheel --no-deps -w "$RUNNER_TEMP/wheels" ./scenes
           "$py" -m pip install --no-deps "$RUNNER_TEMP"/wheels/*.whl
+          "$py" -I examples/basic-player/run.py
+          "$py" -I examples/interactive-player/run.py
           cd "$RUNNER_TEMP"
           "$py" -I -c 'from cuesprocket_scenes import InteractiveScene, Track, packet, BLACKOUT; assert len(packet(BLACKOUT, False)) == 77 and len(packet(BLACKOUT, False, cancel=True)) == 464 and len(packet(BLACKOUT, True)) == 9'
       - name: Exercise both firmware receivers on host
@@ -76,3 +78,14 @@ jobs:
       - name: Compile Nano power firmware
         if: ${{ !cancelled() }}
         run: arduino-cli compile --fqbn arduino:avr:nano --build-property compiler.cpp.extra_flags=-DCUE_POWER firmware/CueReceiver
+      - name: Run hardware-free station and check Rust formatting
+        run: |
+          cargo fmt --manifest-path agent/Cargo.toml -- --check
+          cargo run --manifest-path examples/linux-station/Cargo.toml --features ble
+      - name: Test quest on Elixir 1.14
+        run: docker run --rm -v "$PWD/quest:/source:ro" elixir:1.14.5 sh -c 'cp -R /source /tmp/quest && cd /tmp/quest && mix test'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.9'
+      - name: Test minimum scene interpreter
+        run: python -m unittest discover -s scenes

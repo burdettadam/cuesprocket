@@ -1,4 +1,4 @@
-//! CueSprocket 1.0 receiver frames. Payload values are already scaled to seven bits.
+//! CueSprocket wire v2 receiver frames. Payload values are already scaled to seven bits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Command {
     Show { delay_ms: u8 },
@@ -7,7 +7,7 @@ pub enum Command {
 
 pub fn encode(payload: &[u8], sequence: u16, command: Command) -> Option<Vec<u8>> {
     let n = payload.len();
-    if !(n == 1 || (3..=456).contains(&n) && n % 3 == 0)
+    if !(n == 1 || (3..=456).contains(&n) && n.is_multiple_of(3))
         || sequence >= 16384
         || payload.iter().any(|&b| b > 127)
     {

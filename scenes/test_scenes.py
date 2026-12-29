@@ -190,7 +190,7 @@ class AudioClock:
 class PlaybackTest(TestCase):
     def player(self, repeats=1, **profile):
         self.strip, self.power = Port(), Port()
-        data = b''.join(bytes([i % 250 + 4]) * STRIDE for i in range(1800))
+        data = b''.join(bytes([(i * 4) % 248 + 4]) * STRIDE for i in range(1800))
         track = Track(data, 120000, sha256(data).hexdigest())
         nodes = {f'n{i}': dict(track='track', open_ms=0, on={'stop': None},
                               next=f'n{i+1}' if i+1 < repeats else None)
@@ -271,7 +271,7 @@ class PlaybackTest(TestCase):
         self.strip.read = read
         timer.run(player, cancelled=lambda: timer.now >= 250_000_000)
         self.assertEqual(times, [0,206_000_000,250_000_000,250_000_000])
-        self.assertEqual([f[-7] for f in self.power.writes], [1,1,2,2])
+        self.assertEqual([f[-7] for f in self.power.writes], [2,1,2,2])
 
     def test_readiness_wait_and_deadline(self):
         for interactive in (False, True):
@@ -295,7 +295,7 @@ class PlaybackTest(TestCase):
             scene = InteractiveScene('demo',dict(v=1,start='a',nodes=dict(a=node)),dict(t=track))
             player = BinaryPlayer(scene,Board(),Board())
             play(player,timer,wait=wait,wait_readable=ready,clock=lambda:timer.now)
-            self.assertEqual((timer.now,player.gate.sent),(60_000_000_000,900))
+            self.assertEqual((timer.now,player.health()["scheduled"]),(60_000_000_000,900))
             self.assertLessEqual(len(waits), 14000 if interactive else 4500)
             print('scheduler waits / minute',interactive,len(waits))
 
@@ -313,7 +313,7 @@ class PlaybackTest(TestCase):
         self.assertEqual(audio.now, 3_600_500_000_000 + 90_000_000)
         for tx, port in enumerate((self.strip, self.power)):
             self.assertEqual(len(port.writes), 54002)
-            self.assertEqual(port.writes[0], packet(BLACKOUT, tx, delay_ms=44))
+            self.assertEqual(port.writes[0], packet(BLACKOUT, tx, cancel=True))
             self.assertEqual(port.writes[-1], packet(BLACKOUT, tx, seq=54001%16384, cancel=True))
 
     def test_stall_skips_frames_and_accepts_stop(self):
@@ -325,7 +325,7 @@ class PlaybackTest(TestCase):
             elif audio.now > 220_000_000:
                 return dict(v=1, run='show', visit=0, action='stop')
         self.assertEqual(audio.run(player, poll=poll)['status'], 'accepted')
-        self.assertEqual([p[1] for p in self.power.writes], [0, 2, 3, 0])
+        self.assertEqual([p[1] for p in self.power.writes], [0, 2, 8, 0])
         self.assertEqual(audio.stops, 1)
 
     def test_failure_and_cancellation_clean_up_both_devices(self):
@@ -533,3 +533,51 @@ class DelayedPortTest(TestCase):
 
     def test_stop_wins_over_queued_frame(self):
         self.assertEqual(self.simulate(15, 152, 75, 75), [0, 1, 0])
+
+
+class IndependentLinkTest(TestCase):
+    def player(self, strip, power):
+        data = b''.join(bytes([12])*456 + bytes([i*12]) for i in range(15))
+        track = Track(data, 1000, sha256(data).hexdigest())
+        node = dict(track='t', open_ms=0, on={}, next=None)
+        scene = InteractiveScene('run', dict(v=1, start='a', nodes={'a': node}), {'t': track})
+        return BinaryPlayer(scene, strip, power)
+
+    def test_static_strip_refresh_and_metrics(self):
+        strip, power = Port(), Port()
+        player = self.player(strip, power)
+        AudioClock().run(player)
+        stats = player.health()
+        self.assertEqual([len(p.writes)-2 for p in (strip, power)], [5, 15])
+        self.assertEqual(sum(map(len, strip.writes[1:-1])), 400)
+        self.assertEqual(stats['strip']['suppressed'], 10)
+        self.assertEqual(stats['lateness']['samples'], 15)
+        self.assertEqual(stats['skipped'], 0)
+        self.assertEqual(stats['strip']['acknowledgement']['samples'], 5)
+
+    def test_one_lost_reply_does_not_stop_peer(self):
+        class Loss(Port):
+            @property
+            def in_waiting(self):
+                return 0 if len(self.writes) == 2 else 99
+        strip, power = Loss(), Port()
+        player = self.player(strip, power)
+        AudioClock().run(player)
+        self.assertEqual([x[-7] for x in strip.writes[:4]], [2, 1, 2, 1])
+        self.assertEqual(player.health()['strip']['recoveries'], 1)
+        self.assertEqual(player.health()['power']['sent'], 15)
+
+    def test_stale_reply_and_exhausted_barrier(self):
+        from cuesprocket_scenes import FrameLink
+        link = FrameLink(False)
+        old = link.prepare(BLACKOUT, 0)
+        cancel = link.expire(.101)
+        self.assertFalse(link.accept(acknowledgement(old).strip(), .102))
+        self.assertTrue(link.recovering)
+        self.assertEqual(cancel[-7], 2)
+        for t in (.21, .32):
+            self.assertEqual(link.expire(t)[-7], 2)
+        self.assertIsNone(link.expire(.43))
+        self.assertTrue(link.abandoned)
+        self.assertEqual(link.failures, 1)
+        self.assertIsNone(link.expected)

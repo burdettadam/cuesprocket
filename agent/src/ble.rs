@@ -21,21 +21,38 @@ impl Advertisement {
         Self::encode(company, payload, interval_ms, false)
     }
 
-    pub(crate) fn encode(company: u16, payload: &[u8], ms: u64, connectable: bool) -> HardwareResult<Self> {
+    pub(crate) fn encode(
+        company: u16,
+        payload: &[u8],
+        ms: u64,
+        connectable: bool,
+    ) -> HardwareResult<Self> {
         let min = if connectable { 20 } else { 100 };
         if payload.is_empty() || payload.len() > 24 || !(min..=10240).contains(&ms) {
-            return Err(invalid("invalid BLE payload length or advertising interval"));
+            return Err(invalid(
+                "invalid BLE payload length or advertising interval",
+            ));
         }
         let flags = if connectable { 6 } else { 4 };
         let mut data = vec![2, 1, flags, (payload.len() + 3) as u8, 255];
         data.extend(company.to_le_bytes());
         data.extend_from_slice(payload);
-        Ok(Self { data, interval: Duration::from_millis(ms), kind: if connectable { 0 } else { 3 } })
+        Ok(Self {
+            data,
+            interval: Duration::from_millis(ms),
+            kind: if connectable { 0 } else { 3 },
+        })
     }
 
-    pub fn bytes(&self) -> &[u8] { &self.data }
-    pub fn interval(&self) -> Duration { self.interval }
-    pub fn kind(&self) -> u8 { self.kind }
+    pub fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+    pub fn interval(&self) -> Duration {
+        self.interval
+    }
+    pub fn kind(&self) -> u8 {
+        self.kind
+    }
 }
 
 pub trait Radio: Send + 'static {
@@ -51,38 +68,65 @@ pub trait Radio: Send + 'static {
 struct Lease {
     cancel: mpsc::Sender<()>,
     stopped: Arc<OnceLock<bool>>,
-    worker: JoinHandle<HardwareResult<()>>,
+    finished: mpsc::Receiver<HardwareResult<()>>,
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+struct Worker {
+    jobs: mpsc::SyncSender<Job>,
+    thread: JoinHandle<()>,
 }
 
 pub struct Broadcaster<R: Radio> {
     radio: Arc<Mutex<R>>,
     lease: Option<Lease>,
+    worker: Option<Worker>,
     failed: bool,
 }
 
 impl<R: Radio> Broadcaster<R> {
     pub fn new(radio: R) -> Self {
-        Self { radio: Arc::new(Mutex::new(radio)), lease: None, failed: false }
+        Self {
+            radio: Arc::new(Mutex::new(radio)),
+            lease: None,
+            worker: None,
+            failed: false,
+        }
     }
 
     pub fn status(&self) -> &'static str {
-        if self.failed { return "failed"; }
+        if self.failed {
+            return "failed";
+        }
         match &self.lease {
             None => "idle",
             Some(lease) if lease.stopped.get() == Some(&true) => "idle",
-            Some(lease) if lease.worker.is_finished() || lease.stopped.get().is_some() => "failed",
+            Some(lease)
+                if self.worker.as_ref().is_some_and(|w| w.thread.is_finished())
+                    || lease.stopped.get().is_some() =>
+            {
+                "failed"
+            }
             Some(_) => "advertising",
         }
     }
 
-    /// Stop and join before reusing the controller, including during replacement.
+    /// Stop and confirm cleanup before reusing the controller, including during replacement.
     pub fn stop(&mut self) -> HardwareResult<()> {
         let result = if let Some(lease) = self.lease.take() {
             let _ = lease.cancel.send(());
-            lease.worker.join().unwrap_or_else(|_| Err(invalid("BLE worker failed")))
+            lease
+                .finished
+                .recv()
+                .unwrap_or_else(|_| Err(invalid("BLE worker failed")))
         } else if self.failed {
-            self.radio.lock().map_err(|_| invalid("BLE worker failed"))?.stop()
-        } else { Ok(()) };
+            self.radio
+                .lock()
+                .map_err(|_| invalid("BLE worker failed"))?
+                .stop()
+        } else {
+            Ok(())
+        };
         self.failed = result.is_err();
         result
     }
@@ -91,10 +135,11 @@ impl<R: Radio> Broadcaster<R> {
         self.sequence(vec![(ad.clone(), duration_ms)])
     }
 
-    /// Each step ends at an absolute deadline. A replacement cancels and joins
+    /// Each step ends at an absolute deadline. A replacement cancels and drains
     /// the whole sequence before taking the adapter, including pending retries.
     pub(crate) fn sequence(&mut self, steps: Vec<(Advertisement, u64)>) -> HardwareResult<()> {
-        if steps.is_empty() || steps.len() > 256
+        if steps.is_empty()
+            || steps.len() > 256
             || steps.iter().any(|(_, ms)| !(1..=120_000).contains(ms))
             || steps.iter().map(|(_, ms)| ms).sum::<u64>() > 120_000
         {
@@ -103,9 +148,28 @@ impl<R: Radio> Broadcaster<R> {
         let mut steps = steps.into_iter();
         let (ad, duration_ms) = steps.next().unwrap();
         self.stop()?;
+        // Only the timer lives on this lazy, persistent worker. Synchronous
+        // start preserves driver error reporting. stop waits for the previous
+        // job to release the device, so commands cannot build up in a queue.
+        if self.worker.is_none() {
+            let (jobs, pending) = mpsc::sync_channel::<Job>(1);
+            let thread = thread::Builder::new()
+                .name("cue-ble".into())
+                .spawn(move || {
+                    while let Ok(job) = pending.recv() {
+                        job();
+                    }
+                })
+                .map_err(|_| invalid("could not start BLE worker"))?;
+            self.worker = Some(Worker { jobs, thread });
+        }
         let (cancel, rx) = mpsc::channel();
+        let (done, finished) = mpsc::channel();
         let radio = self.radio.clone();
-        let mut device = self.radio.lock().map_err(|_| invalid("BLE worker failed"))?;
+        let mut device = self
+            .radio
+            .lock()
+            .map_err(|_| invalid("BLE worker failed"))?;
         if let Err(err) = device.start(&ad) {
             self.failed = true;
             let _ = device.stop();
@@ -114,40 +178,63 @@ impl<R: Radio> Broadcaster<R> {
         let stopped = Arc::new(OnceLock::new());
         let outcome = stopped.clone();
         let deadline = std::time::Instant::now() + Duration::from_millis(duration_ms);
-        let worker = thread::Builder::new().name("cue-ble".into()).spawn(move || {
+        let run = move || -> HardwareResult<()> {
             let mut previous = ad;
             let mut end = deadline;
             let mut failure = None;
             while let Err(mpsc::RecvTimeoutError::Timeout) =
                 rx.recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
             {
-                let Some((next, ms)) = steps.next() else { break };
+                let Some((next, ms)) = steps.next() else {
+                    break;
+                };
                 end += Duration::from_millis(ms);
-                if end <= std::time::Instant::now() { continue; }
+                if end <= std::time::Instant::now() {
+                    continue;
+                }
                 let mut radio = radio.lock().map_err(|_| invalid("BLE worker failed"))?;
-                if rx.try_recv().is_ok() { break; }
+                if rx.try_recv().is_ok() {
+                    break;
+                }
                 if let Err(err) = radio.replace(&previous, &next) {
                     failure = Some(err);
                     break;
                 }
                 previous = next;
             }
-            let result = radio.lock().map_err(|_| invalid("BLE worker failed"))?.stop();
+            let result = radio
+                .lock()
+                .map_err(|_| invalid("BLE worker failed"))?
+                .stop();
             let result = failure.map_or(result, Err);
             let _ = outcome.set(result.is_ok());
             result
-        }).map_err(|_| {
+        };
+        let job = Box::new(move || {
+            let _ = done.send(run());
+        });
+        self.worker.as_ref().unwrap().jobs.send(job).map_err(|_| {
             self.failed = true;
             let _ = device.stop();
             invalid("could not schedule BLE cleanup")
         })?;
-        self.lease = Some(Lease { cancel, worker, stopped });
+        self.lease = Some(Lease {
+            cancel,
+            finished,
+            stopped,
+        });
         Ok(())
     }
 }
 
 impl<R: Radio> Drop for Broadcaster<R> {
-    fn drop(&mut self) { let _ = self.stop(); }
+    fn drop(&mut self) {
+        let _ = self.stop();
+        if let Some(worker) = self.worker.take() {
+            drop(worker.jobs);
+            let _ = worker.thread.join();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -155,20 +242,32 @@ mod tests {
     use super::*;
     struct Mock(mpsc::Sender<bool>);
     impl Radio for Mock {
-        fn start(&mut self, _: &Advertisement) -> HardwareResult<()> { self.0.send(true).unwrap(); Ok(()) }
-        fn stop(&mut self) -> HardwareResult<()> { self.0.send(false).unwrap(); Ok(()) }
+        fn start(&mut self, _: &Advertisement) -> HardwareResult<()> {
+            self.0.send(true).unwrap();
+            Ok(())
+        }
+        fn stop(&mut self) -> HardwareResult<()> {
+            self.0.send(false).unwrap();
+            Ok(())
+        }
     }
     #[test]
     fn sequence_reuses_one_live_lease() {
         struct Session(mpsc::Sender<u8>);
         impl Radio for Session {
-            fn start(&mut self, _: &Advertisement) -> HardwareResult<()> { self.0.send(1).unwrap(); Ok(()) }
+            fn start(&mut self, _: &Advertisement) -> HardwareResult<()> {
+                self.0.send(1).unwrap();
+                Ok(())
+            }
             fn replace(&mut self, old: &Advertisement, new: &Advertisement) -> HardwareResult<()> {
                 assert_ne!(old.bytes(), new.bytes());
                 self.0.send(2).unwrap();
                 Ok(())
             }
-            fn stop(&mut self) -> HardwareResult<()> { self.0.send(3).unwrap(); Ok(()) }
+            fn stop(&mut self) -> HardwareResult<()> {
+                self.0.send(3).unwrap();
+                Ok(())
+            }
         }
         let (tx, rx) = mpsc::channel();
         let mut radio = Broadcaster::new(Session(tx));
@@ -189,8 +288,13 @@ mod tests {
         assert!(Advertisement::manufacturer(1, &[1; 25], 100).is_err());
         assert!(Advertisement::manufacturer(1, &[1], 99).is_err());
         radio.broadcast(&ad, 3000).unwrap();
+        let worker_id = radio.worker.as_ref().unwrap().thread.thread().id();
         assert!(radio.broadcast(&ad, 0).is_err());
         radio.broadcast(&ad, 3000).unwrap();
+        assert_eq!(
+            radio.worker.as_ref().unwrap().thread.thread().id(),
+            worker_id
+        );
         drop(radio);
         assert_eq!(rx.iter().collect::<Vec<_>>(), [true, false, true, false]);
     }
@@ -198,8 +302,12 @@ mod tests {
     fn cleanup_failure_blocks_replacement() {
         struct Broken;
         impl Radio for Broken {
-            fn start(&mut self, _: &Advertisement) -> HardwareResult<()> { Ok(()) }
-            fn stop(&mut self) -> HardwareResult<()> { Err(invalid("controller unavailable")) }
+            fn start(&mut self, _: &Advertisement) -> HardwareResult<()> {
+                Ok(())
+            }
+            fn stop(&mut self) -> HardwareResult<()> {
+                Err(invalid("controller unavailable"))
+            }
         }
         let mut radio = Broadcaster::new(Broken);
         let ad = Advertisement::manufacturer(1, &[1], 100).unwrap();
@@ -212,7 +320,9 @@ mod tests {
     fn expiry_stops_without_a_host_tick() {
         let (tx, rx) = mpsc::channel();
         let mut radio = Broadcaster::new(Mock(tx));
-        radio.broadcast(&Advertisement::manufacturer(1, &[1], 100).unwrap(), 10).unwrap();
+        radio
+            .broadcast(&Advertisement::manufacturer(1, &[1], 100).unwrap(), 10)
+            .unwrap();
         assert!(rx.recv().unwrap());
         assert!(!rx.recv_timeout(Duration::from_secs(2)).unwrap());
         radio.stop().unwrap();
@@ -224,7 +334,13 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let mut radio = Broadcaster::new(Mock(tx));
         let ad = Advertisement::manufacturer(1, &[1], 100).unwrap();
-        radio.sequence(vec![(ad.clone(), 15), (ad.clone(), 5000), (ad.clone(), 100)]).unwrap();
+        radio
+            .sequence(vec![
+                (ad.clone(), 15),
+                (ad.clone(), 5000),
+                (ad.clone(), 100),
+            ])
+            .unwrap();
         for expected in [true, false, true] {
             assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), expected);
         }
