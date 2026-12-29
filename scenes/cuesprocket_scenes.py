@@ -1,4 +1,5 @@
 """Pure frame selection and encoding for the original two-controller layout."""
+from functools import lru_cache
 from binascii import crc_hqx
 from select import select
 from hashlib import sha256
@@ -66,17 +67,29 @@ class ReceiverProfile:
 NANO_V2 = ReceiverProfile()
 
 
+_ZIGZAG = bytes((d << 1) ^ (d >> 8) for d in range(-128, 128))
+_WIDTHS = bytes(min(5, (i + 1).bit_length() - 1) for i in range(256))
+
+
+@lru_cache(maxsize=8)
+def _guards(size):
+    return int.from_bytes(bytes([128]) * size, 'little')
+
+
 def _packed(rgb):
     # The predictor resets every packet. Estimate all widths in one pass.
     if len(rgb) < 9:
         return rgb
-    codes = bytearray()
-    counts = [0] * 6
-    for x, previous in zip(rgb, bytes(3) + rgb):
-        d = x - previous
-        z = (d << 1) ^ (d >> 8)
-        codes.append(z)
-        counts[min(5, (z + 1).bit_length() - 1)] += 1
+    # Quantization leaves bit seven free. Set it before subtracting the
+    # previous RGB pixel so no byte borrows from its neighbour. This also
+    # biases each signed difference by 128 for the zigzag lookup.
+    size = len(rgb)
+    values = int.from_bytes(rgb, 'little')
+    previous = (values << 24) & ((1 << (8 * size)) - 1)
+    delta = (values | _guards(size)) - previous
+    codes = delta.to_bytes(size, 'little').translate(_ZIGZAG)
+    widths = codes.translate(_WIDTHS)
+    counts = [widths.count(i) for i in range(5)]
     n = len(rgb)
     cost, width, escaped = n, 0, n
     for k in range(1, 6):
@@ -560,8 +573,8 @@ def play(player, audio, *, poll=lambda: None, cancelled=lambda: False,
                 if now < previous:
                     raise ValueError('clock moved backwards')
                 previous = now
-                player.pump(now)
                 if now < due:
+                    player.pump(now)
                     # Wait on the remaining descriptors only. Keep cancellation bounded.
                     wake = min(due, now + 20_000_000)
                     if player.pending:
@@ -590,7 +603,11 @@ def play(player, audio, *, poll=lambda: None, cancelled=lambda: False,
                 if cancelled():
                     return None
                 visit = scene.visit
-                receipt, row = scene.step(elapsed, event)
+                # Empty input polls still service serial replies. Advance the
+                # graph only for input, a render deadline or a node boundary.
+                end = scene.started_ns + scene._nodes[scene.node][0].duration_ns
+                if event is not None or now >= render_at or elapsed >= end:
+                    receipt, row = scene.step(elapsed, event)
                 if visit != scene.visit or now >= render_at:
                     if per_node:
                         audio.select(scene.node, scene.visit, elapsed - scene.started_ns)
@@ -602,6 +619,8 @@ def play(player, audio, *, poll=lambda: None, cancelled=lambda: False,
                     fps = scene.layout.fps
                     frame = scene.layout.frame_index(elapsed - scene.started_ns)
                     render_at = epoch + scene.started_ns + ((frame + 1) * 1_000_000_000 + fps - 1) // fps
+                else:
+                    player.pump(now)
                 track, opening, actions, _ = scene._nodes[scene.node]
                 start = epoch + scene.started_ns
                 due = min(render_at, start + track.duration_ns)

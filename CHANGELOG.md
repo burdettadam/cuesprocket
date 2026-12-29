@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-rc.2
+
+- Process due input before flushing queued frames and skip redundant graph ticks on empty polls.
+- Compute RGB differences in parallel while retaining wire v2 and existing receiver firmware.
+- Prewarm in manifest priority order. Limit retained cue vectors to 64 entries and 4 MiB and expose cache statistics.
+- Reuse the dedicated Linux advertising socket and address within each finite sequence.
+
 ## 0.1.0-rc.1
 
 First source candidate. The interactive graph uses protocol v1 and the serial receivers use wire v2. Upgrade the host and both receivers together. A v1 serial receiver cannot acknowledge these frames.

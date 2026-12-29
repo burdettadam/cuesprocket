@@ -491,3 +491,45 @@ class LinkContract(TestCase):
                 track.close()
             with self.assertRaises(ValueError):
                 Track.from_file(path, 60, 'bad')
+
+
+class DelayedPortTest(TestCase):
+    def simulate(self, fps, pixels, delay, stop=None):
+        from cuesprocket_scenes import FrameFormat
+        timer = AudioClock()
+        layout = FrameFormat(pixels, fps)
+        frames = b''.join(bytes([2*i+2])*layout.stride for i in range(fps))
+        track = Track(frames, 1000, sha256(frames).hexdigest(), layout=layout)
+        writes, steps = [], []
+
+        class Slow(Port):
+            @property
+            def in_waiting(self):
+                return 99 if timer.now >= self.ready else 0
+
+            def write(self, data):
+                self.ready = timer.now + delay * 1_000_000
+                writes.append(data[1])
+                return super().write(data)
+
+        class Scene(InteractiveScene):
+            def step(self, *args):
+                steps.append(timer.now)
+                return super().step(*args)
+
+        def poll():
+            if stop and timer.now >= stop * 1_000_000:
+                return dict(v=1, run='run', visit=0, action='stop')
+
+        node = dict(track='a', open_ms=0, on={'stop': None}, next=None)
+        scene = Scene('run', dict(v=1, start='a', nodes={'a': node}), {'a': track})
+        player = BinaryPlayer(scene, Port(), Slow(), profile=ReceiverProfile(layout=layout))
+        timer.run(player, poll=poll)
+        self.assertLessEqual(len(steps), fps + 1)
+        return writes
+
+    def test_latest_due_frame_wins(self):
+        self.assertEqual(self.simulate(30, 48, 65), [0, *range(1, 30, 2), 0])
+
+    def test_stop_wins_over_queued_frame(self):
+        self.assertEqual(self.simulate(15, 152, 75, 75), [0, 1, 0])

@@ -38,6 +38,27 @@ impl Radio for LinuxRadio {
         device.set_advertising_enable(true)
     }
 
+    fn replace(&mut self, previous: &Advertisement, next: &Advertisement) -> HardwareResult<()> {
+        if let Some(device) = &self.socket {
+            // Keep the address stable only inside this lease. Disable before
+            // updating legacy data, and reconfigure only on a mode change.
+            device.set_advertising_enable(false)?;
+            let changed = previous.interval() != next.interval() || previous.kind() != next.kind();
+            let result = if changed {
+                device.set_advertising_parameters(next.interval(), next.kind(), true)
+            } else {
+                Ok(())
+            };
+            if result.and_then(|_| device.set_advertising_data(next.bytes()))
+                .and_then(|_| device.set_advertising_enable(true)).is_ok() {
+                return Ok(());
+            }
+            // Some controllers require a fresh initialization after a data change.
+            // start() first confirms the previous advertisement is disabled.
+        }
+        self.start(next)
+    }
+
     fn stop(&mut self) -> HardwareResult<()> {
         if let Some(device) = &self.socket {
             device.set_advertising_enable(false)?;

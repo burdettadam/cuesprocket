@@ -41,6 +41,11 @@ impl Advertisement {
 pub trait Radio: Send + 'static {
     fn start(&mut self, ad: &Advertisement) -> HardwareResult<()>;
     fn stop(&mut self) -> HardwareResult<()>;
+    /// Change a live advertisement within one finite lease.
+    fn replace(&mut self, _previous: &Advertisement, next: &Advertisement) -> HardwareResult<()> {
+        self.stop()?;
+        self.start(next)
+    }
 }
 
 struct Lease {
@@ -110,6 +115,7 @@ impl<R: Radio> Broadcaster<R> {
         let outcome = stopped.clone();
         let deadline = std::time::Instant::now() + Duration::from_millis(duration_ms);
         let worker = thread::Builder::new().name("cue-ble".into()).spawn(move || {
+            let mut previous = ad;
             let mut end = deadline;
             let mut failure = None;
             while let Err(mpsc::RecvTimeoutError::Timeout) =
@@ -120,10 +126,11 @@ impl<R: Radio> Broadcaster<R> {
                 if end <= std::time::Instant::now() { continue; }
                 let mut radio = radio.lock().map_err(|_| invalid("BLE worker failed"))?;
                 if rx.try_recv().is_ok() { break; }
-                if let Err(err) = radio.stop().and_then(|_| radio.start(&next)) {
+                if let Err(err) = radio.replace(&previous, &next) {
                     failure = Some(err);
                     break;
                 }
+                previous = next;
             }
             let result = radio.lock().map_err(|_| invalid("BLE worker failed"))?.stop();
             let result = failure.map_or(result, Err);
@@ -150,6 +157,27 @@ mod tests {
     impl Radio for Mock {
         fn start(&mut self, _: &Advertisement) -> HardwareResult<()> { self.0.send(true).unwrap(); Ok(()) }
         fn stop(&mut self) -> HardwareResult<()> { self.0.send(false).unwrap(); Ok(()) }
+    }
+    #[test]
+    fn sequence_reuses_one_live_lease() {
+        struct Session(mpsc::Sender<u8>);
+        impl Radio for Session {
+            fn start(&mut self, _: &Advertisement) -> HardwareResult<()> { self.0.send(1).unwrap(); Ok(()) }
+            fn replace(&mut self, old: &Advertisement, new: &Advertisement) -> HardwareResult<()> {
+                assert_ne!(old.bytes(), new.bytes());
+                self.0.send(2).unwrap();
+                Ok(())
+            }
+            fn stop(&mut self) -> HardwareResult<()> { self.0.send(3).unwrap(); Ok(()) }
+        }
+        let (tx, rx) = mpsc::channel();
+        let mut radio = Broadcaster::new(Session(tx));
+        let ad = |n| Advertisement::manufacturer(1, &[n], 100).unwrap();
+        radio.sequence(vec![(ad(1), 5), (ad(2), 3000)]).unwrap();
+        assert_eq!(rx.recv().unwrap(), 1);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 2);
+        radio.stop().unwrap();
+        assert_eq!(rx.recv().unwrap(), 3);
     }
     #[test]
     fn validates_before_replacing_and_cancels_on_drop() {

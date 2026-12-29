@@ -30,7 +30,22 @@ struct Key {
     wake: u64,
 }
 
+const MAX_ENTRIES: usize = 64;
+const MAX_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Default, Clone, Copy, Debug)]
+pub struct CacheStats {
+    pub hits: u64,
+    pub misses: u64,
+    pub compiled: u64,
+    /// Reserved cue storage in the cache, excluding external Arc owners.
+    pub bytes: usize,
+}
+
 pub struct Catalog {
+    priority: Vec<u64>,
+    stats: CacheStats,
+    budget: usize,
     root: PathBuf,
     manifests: Vec<(PathBuf, Option<Stamp>)>,
     items: HashMap<u64, Item>,
@@ -38,6 +53,7 @@ pub struct Catalog {
 }
 impl Catalog {
     pub fn load(root: &Path, names: &[&str]) -> Option<Self> {
+        let mut priority = Vec::new();
         let mut items = HashMap::new();
         let mut manifests = Vec::new();
         for name in names {
@@ -57,6 +73,7 @@ impl Catalog {
                             return None;
                         }
                     } else {
+                        priority.push(item.slot);
                         items.insert(item.slot, item);
                     }
                 }
@@ -66,6 +83,9 @@ impl Catalog {
         let catalog = Self {
             root: root.to_owned(),
             manifests,
+            priority,
+            stats: CacheStats::default(),
+            budget: MAX_BYTES,
             items,
             entries: VecDeque::new(),
         };
@@ -74,10 +94,14 @@ impl Catalog {
     pub fn current(&self, root: &Path) -> bool {
         self.root == root && self.manifests.iter().all(|(p, v)| stamp(p) == *v)
     }
+    pub fn stats(&self) -> CacheStats {
+        self.stats
+    }
+    /// The first manifest has priority. Visit in reverse so its first
+    /// entries stay hot even when cue storage reaches the byte limit.
     pub fn prewarm(&mut self, lead: i64, wake: u64) {
-        let slots: Vec<_> = self.items.keys().copied().take(64).collect();
-        for slot in slots {
-            let _ = self.compile(slot, lead, wake);
+        for i in (0..self.priority.len().min(MAX_ENTRIES)).rev() {
+            let _ = self.compile(self.priority[i], lead, wake);
         }
     }
     pub fn get(
@@ -107,8 +131,13 @@ impl Catalog {
             return None;
         }
         let result = if let Some(i) = self.entries.iter().position(|(k, _)| *k == key) {
-            self.entries.remove(i)?.1
+            self.stats.hits += 1;
+            let entry = self.entries.remove(i)?;
+            let result = entry.1.clone();
+            self.entries.push_front(entry);
+            return Some(result);
         } else {
+            self.stats.misses += 1;
             let bytes = fs::read(&path).ok()?;
             if format!("{:x}", Sha256::digest(&bytes)) != item.sha256
                 || stamp(&path) != Some(key.stamp)
@@ -117,8 +146,16 @@ impl Catalog {
             }
             Arc::new(wearable_track(&bytes, item.duration_ms, lead, wake).ok()?)
         };
-        self.entries.push_front((key, result.clone()));
-        self.entries.truncate(64);
+        self.stats.compiled += 1;
+        let bytes = result.capacity() * std::mem::size_of::<TrackCue>();
+        if bytes <= self.budget {
+            while self.entries.len() >= MAX_ENTRIES || self.stats.bytes + bytes > self.budget {
+                let (_, old) = self.entries.pop_back()?;
+                self.stats.bytes -= old.capacity() * std::mem::size_of::<TrackCue>();
+            }
+            self.entries.push_front((key, result.clone()));
+            self.stats.bytes += bytes;
+        }
         Some(result)
     }
 }
@@ -143,6 +180,17 @@ mod tests {
         let first = c.entries[0].1.clone();
         let next = c.get("pulse", 1, 1000, 0, 0).unwrap();
         assert!(Arc::ptr_eq(&first, &next));
+        assert_eq!(
+            (c.stats().hits, c.stats().misses, c.stats().compiled),
+            (1, 1, 1)
+        );
+        assert!(c.stats().bytes > 0);
+        c.budget = c.stats().bytes;
+        c.get("pulse", 1, 1000, 0, 1).unwrap();
+        assert!(c.stats().bytes <= c.budget);
+        assert_eq!(c.entries.len(), 1);
+        c.budget = MAX_BYTES;
+        c.get("pulse", 1, 1000, 0, 0).unwrap();
         for i in 1..=63 {
             c.get("pulse", 1, 1000, i, 0).unwrap();
         }
