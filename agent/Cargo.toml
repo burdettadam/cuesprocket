@@ -1,0 +1,22 @@
+[package]
+name = "cuesprocket-agent"
+version = "0.1.0-rc.1"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Scene timing, scheduling and driver interfaces for CueSprocket"
+
+[dependencies]
+sha2 = { version = "0.10", optional = true }
+serde_json = "1"
+serde = { version = "1", features = ["derive"], optional = true }
+serialport = { version = "4", default-features = false, optional = true }
+
+[features]
+rfid = ["dep:serialport", "dep:sha2"]
+default = []
+audio = ["dep:serde"]
+ble = ["dep:libc", "dep:serde", "dep:sha2"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "0.2", optional = true }

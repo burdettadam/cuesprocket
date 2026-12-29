@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Harbor beacon · CueSprocket</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#091923;color:#ebf4f3;font:16px/1.5 system-ui}main{max-width:740px;margin:6vh auto;padding:24px}header,footer{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}header{letter-spacing:2px;font:700 13px monospace;color:#79dfcb}h1{font-size:clamp(36px,8vw,60px);letter-spacing:-.05em;margin:28px 0 0}p{color:#b6c9d3;margin:4px 0 26px}section{border:1px solid #345161;border-radius:20px;padding:24px;background:#102939}#lights{display:flex;gap:14px;margin:20px 0 30px}i{height:16px;border-radius:8px;background:#375361;flex:1;transition:.22s}i.on{background:#ffce78;box-shadow:0 0 30px #ffbd5988}button{font:inherit;font-weight:650;cursor:pointer;padding:12px 16px;border:1px solid #557183;color:inherit;background:#19394b;border-radius:10px}button:hover{border-color:white}button:disabled{opacity:.55;cursor:wait}button.primary{background:#85ebd1;color:#0a2929}nav{display:flex;gap:10px;flex-wrap:wrap}footer{margin-top:20px;color:#b6c9d3}output{display:block;margin-top:16px;min-height:3em}small{font-size:13px}#mode{color:#ffce78}
+</style>
+<main><header>CUESPROCKET <span id="mode">CONNECTING</span></header>
+<h1>Harbor beacon</h1><p>Light all three segments. The tag and phone belong to the same player. A fourth tap starts a new round.</p>
+<section><strong id="level">Ready for a scan</strong><div id="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+<nav><button data-cmd="arm">Start 6-second choice</button><label><input type="checkbox" id="audio"> Sound cues</label></nav>
+<div id="cue" aria-hidden="true" style="height:10px;transform-origin:left;margin:16px 0;border-radius:5px"></div>
+<nav><button class="primary" data-cmd="rfid">Scan RFID tag</button><button data-cmd="phone">Tap phone</button><button data-cmd="guest">Try second player</button></nav>
+<output aria-live="polite" id="log"></output></section>
+<footer><small>Local simulator · synthetic scans only</small><nav><button data-cmd="pause">Pause</button><button data-cmd="resume">Resume quest</button></nav></footer></main>
+<script>
+const el = id => document.getElementById(id);
+const buttons = Array.from(document.querySelectorAll('button'));
+const errors = {early:'Wait a moment, then choose again.',stale:'That prompt expired. Start a new choice.',waiting:'A choice is already open.',renderer_unavailable:'Check Python 3 and the scenes package.',invalid_ticket:'Phone ticket expired or replaced. Reload this local demo to renew it.',occupied:'This station belongs to another player.',paused:'Quest paused. Resume to continue.',show_scene_in_progress:'The last cue is still playing. Try again.'};
+let run = null, timer, audio, sound, animation;
+function clearCue() {
+  clearTimeout(timer);
+  if (sound) { sound.stop(); sound = null; }
+  if (animation) { animation.cancel(); animation = null; }
+}
+function present(data) {
+  const cue = data.scenes?.[0];
+  const active = data.window;
+  run = active?.run || null;
+  if (data.override === 'entertainment') { clearCue(); return; }
+  if (!active && !cue && data.error !== 'stale') return;
+  clearCue();
+  if (!active && !cue?.node) return;
+  const duration = active ? active.remaining : cue.duration_ms;
+  const rgb = active ? [12,80,160] : cue.rgb;
+  const label = active ? 'Choose a tag or phone' : cue.node === 'tag' ? 'Tag response' : 'Phone response';
+  if (!data.error) el('log').textContent = label + ' · ' + duration + ' ms';
+  // Schedule a short synthetic indicator and the progress bar against one deadline.
+  const clock = performance.now();
+  let delay = 0;
+  if (cue?.node && audio?.state === 'running' && el('audio').checked) {
+    const start = audio.currentTime + 0.04;
+    const gain = audio.createGain();
+    sound = audio.createOscillator();
+    sound.frequency.value = {prompt:340, tag:540, phone:760}[cue.node];
+    gain.gain.setValueAtTime(0.04, start);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.09);
+    sound.connect(gain).connect(audio.destination);
+    sound.start(start);
+    sound.stop(start + 0.1);
+    const stamp = audio.getOutputTimestamp?.();
+    delay = stamp?.performanceTime ? stamp.performanceTime + (start - stamp.contextTime)*1000 - clock : 40;
+    delay = Math.max(0, Math.min(delay, 500));
+  }
+  const color = 'rgb(' + rgb.join(',') + ')';
+  animation = el('cue').animate([{background:color,transform:'scaleX(1)'},
+    {background:color,transform:'scaleX(0)'}], {delay,duration:Math.max(1,duration-delay)});
+  if (active) timer = setTimeout(() => {
+    el('log').textContent = 'Time expired. Start another choice. Late responses are ignored.';
+  }, duration);
+}
+async function send(cmd) {
+  buttons.forEach(b => b.disabled = true);
+  try {
+    if (cmd !== 'status' && el('audio').checked && window.AudioContext) {
+      try { audio ||= new AudioContext(); await audio.resume(); } catch { el('audio').checked = false; }
+    }
+    const headers = {'x-cuesprocket':'demo'};
+    if (run && ['guest','rfid','phone'].includes(cmd)) headers['x-cue-run'] = run;
+    const response = await fetch('/action/' + cmd, {method:'POST',headers});
+    if (!response.ok) throw Error();
+    const data = await response.json();
+    el('mode').textContent = data.mode.toUpperCase() + ' / ' + data.override.toUpperCase();
+    if (Number.isInteger(data.level)) {
+      el('level').textContent = data.level === 3 ? 'Beacon restored' : data.level + ' of 3 segments';
+      document.querySelectorAll('i').forEach((lamp,i) => lamp.classList.toggle('on',i < data.level));
+    }
+    el('log').textContent = data.error ? errors[data.error] || 'Input rejected.' :
+      data.player ? 'Player ' + data.player + ' · ' + cmd + ' · ' + data.scenes[0].duration_ms + ' ms cue' :
+      data.override === 'entertainment' ? 'Paused. Your progress is reserved.' : 'Station ready.';
+    present(data);
+  } catch { el('log').textContent = 'Connection failed. Start the local simulator and reload.'; }
+  finally { buttons.forEach(b => b.disabled = false); }
+}
+buttons.forEach(b => b.onclick = () => send(b.dataset.cmd));
+send('status');
+</script></html>

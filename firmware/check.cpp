@@ -1,0 +1,98 @@
+#include "CueReceiver/Receiver.h"
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+
+template<unsigned N> struct Sink {
+    unsigned frames = 0, stops = 0;
+    uint8_t value[N] = {};
+    void stage(uint16_t i, uint8_t x) { value[i]=x; }
+    void apply() { ++frames; }
+    void ack(uint16_t seq,uint16_t width) { assert(width==N && seq==frames-1); }
+    void off() { ++stops; }
+};
+
+template<unsigned N> void check() {
+    cuesprocket::Receiver<N> rx;
+    Sink<N> sink;
+    uint8_t bytes[N+8];
+    uint32_t now = 0xffffff80 - 256 * 100;
+    for (unsigned i = 0; i < 256; ++i) {
+        assert(fread(bytes, 1, sizeof bytes, stdin) == sizeof bytes);
+        now += 150;
+        rx.feed(255, now - 100, sink);
+        assert(!rx.feed(0, now, sink));
+        rx.feed(255, now, sink);
+        rx.feed(128, now, sink);
+        assert(!rx.feed(0, now, sink));
+        bytes[1] ^= 1;
+        for (auto b : bytes) rx.feed(b, now, sink);
+        assert(sink.frames == i);
+        bytes[1] ^= 1;
+        rx.feed(255, now, sink);
+        rx.feed(42, now, sink);
+        for (auto b : bytes) rx.feed(b, now, sink);
+        assert(sink.frames == i);
+        rx.poll(now+49,sink);
+        assert(sink.frames == i);
+        rx.poll(now+50,sink);
+        assert(sink.frames == i+1);
+        for (unsigned j = 0; j < N; ++j) assert(sink.value[j] == 2*bytes[j+1]);
+    }
+    rx.poll(now+370, sink);
+    assert(!sink.stops);
+    rx.poll(now+371, sink);
+    rx.poll(now+372, sink);
+    assert(sink.stops == 1);
+}
+
+int main() {
+    check<456>();
+    check<1>();
+    check<288>();
+    check<3>();
+    struct CancelSink {
+        unsigned stops=0, acks=0;
+        void stage(uint16_t, uint8_t) {}
+        void apply() { assert(false); }
+        void off() { ++stops; }
+        void ack(uint16_t seq, uint16_t width) {
+            assert(seq==0 && width==1);
+            ++acks;
+        }
+    } sink;
+    cuesprocket::Receiver<1> rx;
+    for (unsigned i=0; i<18; ++i) {
+        int byte=getchar();
+        assert(byte!=EOF);
+        rx.feed(byte,0xfffffff0U+i,sink);
+    }
+    rx.poll(100,sink);
+    assert(sink.stops==1 && sink.acks==1 && !rx.busy());
+    assert(!rx.local());
+    rx.release();
+    assert(rx.local());
+    cuesprocket::Receiver<456> strip;
+    Sink<456> pixels;
+    for (unsigned i = 0; i < 10000; ++i) {
+        int high = getchar();
+        if (high == EOF) break;
+        unsigned n = high * 256 + getchar();
+        uint8_t encoded[464], expected[456];
+        assert(n <= sizeof encoded && n >= 9);
+        assert(fread(encoded, 1, n, stdin) == n);
+        assert(fread(expected, 1, 456, stdin) == 456);
+        uint32_t now = i*100;
+        encoded[n-1] ^= 1;
+        for (unsigned j=0; j<n; ++j) strip.feed(encoded[j], now, pixels);
+        assert(pixels.frames == i);
+        encoded[n-1] ^= 1;
+        for (unsigned j=0; j<n; ++j) strip.feed(encoded[j], now, pixels);
+        assert(pixels.frames == i+1 && !strip.local());
+        for (unsigned j=0; j<456; ++j) assert(pixels.value[j] == 2*expected[j]);
+    }
+    assert(pixels.frames > 0);
+    strip.poll(1100000, pixels);
+    assert(pixels.stops == 1 && !strip.local());
+    assert(getchar() == EOF);
+}

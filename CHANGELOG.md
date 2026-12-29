@@ -1,0 +1,16 @@
+# Changelog
+
+## 0.1.0-rc.1
+
+First source candidate. The interactive graph uses protocol v1 and the serial receivers use wire v2. Upgrade the host and both receivers together. A v1 serial receiver cannot acknowledge these frames.
+
+- Run the Harbor beacon locally with synthetic tag and phone events. The preview reports brightness-scaled RGB values even when transport compression is enabled.
+- Schedule paired strip and power frames with explicit cancellation, deadline handling and timeout recovery.
+- Persist session progress and reconcile interrupted delivery. Hardware support in the Rust agent is opt-in.
+- See the [bench results and limitations](docs/field-test.md) and [protocol](PROTOCOL.md).
+
+### Distribution scope
+
+The candidate includes source, documentation and a silent synthetic example. Install from the checkout. No hosted service, production scene library, prebuilt firmware or registry package is supplied.
+
+The Python module uses the standard library. Setuptools builds its wheel. The quest library uses OTP. The simulator separately resolves Phoenix, Bandit and Jason. Cargo resolves serde_json and optional serde, sha2, libc and serialport. The RFID feature uses serialport (MPL-2.0). Firmware builds use Arduino AVR core 1.8.6 and Adafruit NeoPixel 1.12.3. Check the exact linked dependencies and their notices before distributing compiled images or runtimes. The [wearable adapter](agent/src/magicband.rs) preserves the upstream MIT notice.

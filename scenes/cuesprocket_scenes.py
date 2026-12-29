@@ -1,0 +1,617 @@
+"""Pure frame selection and encoding for the original two-controller layout."""
+from binascii import crc_hqx
+from select import select
+from hashlib import sha256
+from dataclasses import dataclass, field
+from threading import Event, Lock
+from time import monotonic_ns, sleep
+
+FPS = 15
+PIXELS = 152
+STRIDE = PIXELS * 3 + 1
+BLACKOUT = bytes(STRIDE)
+
+
+@dataclass(frozen=True)
+class FrameFormat:
+    """Source and receiver agreement. Each RGB triple precedes one shared duty byte."""
+    pixels: int = PIXELS
+    fps: int = FPS
+
+    def __post_init__(self):
+        if (type(self.pixels) is not int or not 1 <= self.pixels <= PIXELS or
+                type(self.fps) is not int or not 5 <= self.fps <= 60 or
+                (3 * self.pixels + 8) * self.fps > 8000):
+            raise ValueError('unsupported frame size or serial rate')
+
+    def frame_index(self, elapsed_ns: int) -> int:
+        """Index from elapsed monotonic time. The caller owns end-of-track policy."""
+        return elapsed_ns * self.fps // 1_000_000_000
+
+    @property
+    def stride(self):
+        return 3 * self.pixels + 1
+
+    @property
+    def blackout(self):
+        return bytes(self.stride)
+
+
+DEFAULT_FORMAT = FrameFormat()
+
+
+@dataclass(frozen=True)
+class ReceiverProfile:
+    """Output limits and matching receiver layout."""
+    active_pixels: int = None
+    brightness_per_mille: int = 375
+    power_limit: int = 255
+    audio_lead_ms: int = 0
+    layout: FrameFormat = DEFAULT_FORMAT
+    _scale: bytes = field(init=False, repr=False)
+
+    def __post_init__(self):
+        if not isinstance(self.layout, FrameFormat):
+            raise ValueError('expected a FrameFormat')
+        if self.active_pixels is None:
+            object.__setattr__(self, 'active_pixels', self.layout.pixels)
+        for value, limit in ((self.active_pixels, self.layout.pixels), (self.brightness_per_mille, 375),
+                             (self.power_limit, 255), (self.audio_lead_ms, 5000)):
+            if type(value) is not int or not 0 <= value <= limit:
+                raise ValueError('unsupported receiver profile')
+        scale = bytes(round(i * self.brightness_per_mille / 1000) for i in range(256))
+        object.__setattr__(self, '_scale', scale)
+
+
+NANO_V2 = ReceiverProfile()
+
+
+def _packed(rgb):
+    # The predictor resets every packet. Estimate all widths in one pass.
+    if len(rgb) < 9:
+        return rgb
+    codes = bytearray()
+    counts = [0] * 6
+    for x, previous in zip(rgb, bytes(3) + rgb):
+        d = x - previous
+        z = (d << 1) ^ (d >> 8)
+        codes.append(z)
+        counts[min(5, (z + 1).bit_length() - 1)] += 1
+    n = len(rgb)
+    cost, width, escaped = n, 0, n
+    for k in range(1, 6):
+        escaped -= counts[k-1]
+        length = 3 + (k*n + 6)//7 + escaped
+        if length < cost:
+            cost, width = length, k
+    if not width:
+        return rgb
+    out = bytearray([128 + width, n >> 7, n & 127])
+    escape = (1 << width) - 1
+    bits = used = 0
+    for code, x in zip(codes, rgb):
+        if code >= escape:
+            code = escape | (x << width)
+            bits |= code << used
+            used += 7
+        else:
+            bits |= code << used
+        used += width
+        while used >= 7:
+            out.append(bits & 127)
+            bits >>= 7
+            used -= 7
+    if used:
+        out.append(bits)
+    return bytes(out)
+
+
+def packet(row: bytes, tx: bool, *, profile=NANO_V2, seq=0, delay_ms=0, cancel=False, compress=True) -> bytes:
+    """Encode one row for the power bridge (tx=True) or strip (False)."""
+    if len(row) != profile.layout.stride:
+        raise ValueError("expected one complete frame")
+    if tx:
+        data = bytes([min(row[-1], profile.power_limit) >> 1])
+    else:
+        data = row[:profile.active_pixels * 3].translate(profile._scale).ljust(profile.layout.stride - 1, b'\0')
+    if type(seq) is not int or not 0 <= seq < 16384 or type(delay_ms) is not int or not 0 <= delay_ms <= 127:
+        raise ValueError('invalid sequence or deadline')
+    if cancel and (delay_ms or any(data)):
+        raise ValueError('cancel requires immediate blackout')
+    if compress and not tx and not cancel:
+        data = _packed(data)
+    data += bytes([2 if cancel else 1, seq >> 7, seq & 127, delay_ms])
+    crc = crc_hqx(data, 0xffff)
+    return b'\xff' + data + bytes([crc >> 14, (crc >> 7) & 127, crc & 127])
+
+
+def acknowledgement(frame):
+    seq = frame[-6] * 128 + frame[-5]
+    width = frame[2]*128 + frame[3] if frame[1] >= 128 else len(frame)-8
+    return f'@2,{seq},{width}'.encode() + bytes([13, 10])
+
+
+class Track:
+    """Validated in-memory track. Use a monotonic elapsed time in nanoseconds."""
+
+    def __init__(self, data: bytes, duration_ms: int, digest: str, *, layout=DEFAULT_FORMAT,
+                 max_duration_ms=600000, _mapped=False):
+        if not isinstance(layout, FrameFormat):
+            raise ValueError('expected a FrameFormat')
+        self.layout = layout
+        if type(max_duration_ms) is not int or not 1 <= max_duration_ms <= 600000:
+            raise ValueError("invalid track duration limit")
+        if type(duration_ms) is not int or not 1 <= duration_ms <= max_duration_ms:
+            raise ValueError("duration outside the supported range")
+        self.duration_ns = duration_ms * 1_000_000
+        self._mapped = _mapped
+        self.data = data if _mapped else bytes(data)
+        if len(self.data) != layout.stride * ((duration_ms * layout.fps + 999) // 1000):
+            raise ValueError("frame count does not match duration")
+        if sha256(self.data).hexdigest() != digest:
+            raise ValueError("track checksum mismatch")
+
+    @classmethod
+    def from_file(cls, path, duration_ms, digest, **options):
+        """Map an immutable release asset. Keep the file unchanged while in use."""
+        import mmap
+        with open(path, 'rb') as source:
+            data = mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ)
+        try:
+            return cls(data, duration_ms, digest, _mapped=True, **options)
+        except BaseException:
+            data.close()
+            raise
+
+    def close(self):
+        if self._mapped:
+            self.data.close()
+
+    def frame_at(self, elapsed_ns: int) -> bytes:
+        """Skip missed frames. Return an all-off row outside playback."""
+        if not 0 <= elapsed_ns < self.duration_ns:
+            return self.layout.blackout
+        offset = self.layout.frame_index(elapsed_ns) * self.layout.stride
+        return self.data[offset:offset + self.layout.stride]
+
+
+class InteractiveScene:
+    """Single-writer v1 player. Supply local elapsed nanoseconds in order."""
+
+    def __init__(self, run, plan, tracks):
+        if not self._name(run) or not self._fields(plan, 'v', 'start', 'nodes'):
+            raise ValueError('invalid scene header')
+        nodes = plan['nodes']
+        if (type(plan['v']) is not int or plan['v'] != 1 or type(nodes) is not dict
+                or not 1 <= len(nodes) <= 256 or not self._name(plan['start'])
+                or plan['start'] not in nodes):
+            raise ValueError('unsupported version or invalid graph')
+        self._nodes = {}
+        self.layout = None
+        for name, node in nodes.items():
+            if not self._name(name) or not self._fields(node, 'track', 'open_ms', 'on', 'next'):
+                raise ValueError('invalid node')
+            key, start, choices, target = (node[k] for k in ('track', 'open_ms', 'on', 'next'))
+            if not self._name(key) or not isinstance(tracks.get(key), Track):
+                raise ValueError('missing track')
+            track = tracks[key]
+            if self.layout is not None and self.layout != track.layout:
+                raise ValueError('mixed track layouts')
+            self.layout = track.layout
+            if type(start) is not int or not 0 <= start * 1000000 < track.duration_ns:
+                raise ValueError('invalid window')
+            if type(choices) is not dict or len(choices) > 32 or not all(map(self._name, choices)):
+                raise ValueError('invalid actions')
+            for dest in [target, *choices.values()]:
+                if dest is not None and (not self._name(dest) or dest not in nodes):
+                    raise ValueError('unknown destination')
+            self._nodes[name] = track, start * 1000000, choices.copy(), target
+        self.run, self.node = run, plan['start']
+        self.visit = self.started_ns = self._last = 0
+
+    @staticmethod
+    def _name(value):
+        return (type(value) is str and 1 <= len(value) <= 64 and value.isascii()
+                and value.replace('-', '_').isidentifier())
+
+    @staticmethod
+    def _fields(obj, *keys):
+        return type(obj) is dict and obj.keys() == set(keys)
+
+    def _enter(self, dest, at):
+        self.visit += 1
+        self.node = dest if self.visit < 1024 else None
+        self.started_ns = at
+
+    def step(self, now_ns, event=None):
+        """Return a JSON-ready receipt and one row for both packet encoders."""
+        if type(now_ns) is not int or now_ns < self._last:
+            raise ValueError('expected nondecreasing elapsed nanoseconds')
+        self._last = now_ns
+        while self.node is not None:
+            track, opening, choices, target = self._nodes[self.node]
+            end = self.started_ns + track.duration_ns
+            if now_ns < end:
+                break
+            self._enter(target, end)
+
+        status = 'tick'
+        if event is not None:
+            if (not self._fields(event, 'v', 'run', 'visit', 'action')
+                    or type(event['v']) is not int or event['v'] != 1
+                    or type(event['visit']) is not int or event['visit'] < 0
+                    or not self._name(event['run']) or not self._name(event['action'])):
+                status = 'invalid'
+            elif self.node is None:
+                status = 'finished'
+            elif event['run'] != self.run or event['visit'] != self.visit:
+                status = 'stale'
+            elif now_ns < self.started_ns + opening:
+                status = 'early'
+            elif event['action'] not in choices:
+                status = 'unknown'
+            else:
+                self._enter(choices[event['action']], now_ns)
+                status = 'accepted'
+
+        row = self.layout.blackout
+        if self.node is not None:
+            row = self._nodes[self.node][0].frame_at(now_ns - self.started_ns)
+        return dict(v=1, run=self.run, visit=self.visit, node=self.node,
+                    started_ns=self.started_ns, status=status), row
+
+
+class FrameGate:
+    """Repeat delivered content only to refresh the 320 ms watchdog."""
+    def __init__(self):
+        self.last = None
+        self.sent = self.skipped = 0
+
+    def due(self, value, now_ns):
+        if self.last == value and now_ns - self.at < 150_000_000:
+            self.skipped += 1
+            return False
+        self.last, self.at = value, now_ns
+        self.sent += 1
+        return True
+
+
+class BinaryPlayer:
+    """Single-writer bridge to two dedicated CueReceiver serial ports.
+
+    Supplying reopen transfers both ports to this player. A failed pair
+    is discarded before the next handshake.
+    """
+
+    def __init__(self, scene, strip, power, *, profile=NANO_V2, reopen=None,
+                 retries=3, backoff=sleep):
+        if not isinstance(profile, ReceiverProfile):
+            raise ValueError('expected a receiver profile')
+        self.profile = profile
+        if strip is power or not isinstance(scene, InteractiveScene):
+            raise ValueError('expected a scene and distinct ports')
+        if scene.layout != profile.layout:
+            raise ValueError('scene and receiver layouts disagree')
+        if type(retries) is not int or not 0 <= retries <= 5:
+            raise ValueError('invalid retry limit')
+        self._scene = scene
+        self._reopen, self._retries, self._backoff = reopen, retries, backoff
+        self._ports = (strip, power)
+        self.closed = False
+        self.state = 'ready'
+        self.attempts = self.recoveries = 0
+        self.last_ack_ns = None
+        self.sequence = 0
+        self.gate = FrameGate()
+        self.pending = []
+        self.queued = None
+        try:
+            self._prepare()
+        except OSError as fault:
+            self._recover(fault)
+
+    def health(self):
+        return dict(state=self.state, attempts=self.attempts, recoveries=self.recoveries,
+                    last_ack_ns=self.last_ack_ns, next_sequence=self.sequence, sent=self.gate.sent, skipped=self.gate.skipped)
+
+    def _prepare(self):
+        if len(self._ports) != 2 or self._ports[0] is self._ports[1]:
+            raise ValueError('expected two distinct serial ports')
+        for port in self._ports:
+            if getattr(port, 'baudrate', 115200) != 115200:
+                raise ValueError('v2 receivers require 115200 baud')
+            for timeout in (port.timeout, port.write_timeout):
+                if timeout is None or not 0 < timeout <= 0.1:
+                    raise ValueError('use bounded serial timeouts of at most 100 ms')
+        for port in self._ports:
+            port.reset_input_buffer()
+
+    @property
+    def latch_ms(self):
+        return (self.profile.layout.stride + 7) * 10000 // 115200 + 4
+
+    def _write_pair(self, row, cancel=False):
+        # Schedule both latches relative to the first byte on each link.
+        delay = 0 if cancel else self.latch_ms
+        frames = [packet(row, tx, profile=self.profile, seq=self.sequence,
+                         delay_ms=delay, cancel=cancel) for tx in (False, True)]
+        self.sequence = (self.sequence + 1) % 16384
+        for port, data in zip(self._ports, frames):
+            if port.write(data) != len(data):
+                raise OSError('short serial write')
+        return list(zip(self._ports, map(acknowledgement, frames)))
+
+    def _send(self, row, cancel=False):
+        for port, expected in self._write_pair(row, cancel):
+            if port.read(len(expected)) != expected:
+                raise OSError('wrong sequence, receiver width or missing acknowledgement')
+        self.last_ack_ns = monotonic_ns()
+
+    def pump(self, now, row=None):
+        # One in-flight pair, one replaceable row. Never replay a backlog.
+        if row is not None:
+            self.queued = row
+        try:
+            if self.pending:
+                remaining = []
+                for port, expected in self.pending:
+                    available = getattr(port, 'in_waiting', len(expected))
+                    data = port.read(min(available, len(expected))) if available else b''
+                    if not expected.startswith(data):
+                        raise OSError('incorrect frame acknowledgement')
+                    if data != expected:
+                        remaining.append((port, expected[len(data):]))
+                self.pending = remaining
+                if remaining:
+                    if now >= self.deadline:
+                        raise OSError('frame acknowledgement timeout')
+                    return
+                self.last_ack_ns = now
+            if self.queued is not None:
+                value, self.queued = self.queued, None
+                if self.gate.due(value, now):
+                    self.pending = self._write_pair(value)
+                    self.deadline = now + 100_000_000
+        except OSError as fault:
+            self.pending, self.queued = [], None
+            self.gate.last = None
+            self._recover(fault)
+
+    def _disconnect(self):
+        for tx, port in enumerate(self._ports):
+            try:
+                port.write(packet(self.profile.layout.blackout, bool(tx), profile=self.profile, seq=self.sequence, cancel=True))
+            except Exception:
+                pass
+            if self._reopen is not None:
+                try:
+                    port.close()
+                except Exception:
+                    pass
+        self._ports = ()
+
+    def _recover(self, fault):
+        self._disconnect()
+        self.closed = True
+        self.state = 'failed'
+        if self._reopen is None or not isinstance(fault, OSError) or not self._retries:
+            raise fault
+        for attempt in range(self._retries):
+            self.state = 'reconnecting'
+            self.attempts += 1
+            try:
+                self._backoff(0.05 * 2 ** attempt)
+                self._ports = tuple(self._reopen())
+                self._prepare()
+                self._send(self.profile.layout.blackout, True)
+                self.recoveries += 1
+                break  # Only the next live tick may restore light.
+            except BaseException as error:
+                self._disconnect()
+                self.state = 'failed'
+                if not isinstance(error, OSError) or attempt + 1 == self._retries:
+                    raise
+        self.closed = False
+        self.state = 'connected'
+
+    def _deliver(self, row, final):
+        try:
+            if final:
+                self.pending, self.queued = [], None
+                for attempt in range(3):
+                    try:
+                        for port in self._ports:
+                            port.reset_input_buffer()
+                        self._send(row, True)
+                        break
+                    except OSError:
+                        if attempt == 2:
+                            raise
+            else:
+                self._send(row)
+        except BaseException as fault:
+            self._recover(fault)
+        self.closed = final
+        self.state = 'stopped' if final else 'connected'
+        if final and self._reopen is not None:
+            for port in self._ports:
+                try:
+                    port.close()
+                except OSError:
+                    pass
+
+    def step(self, now_ns, event=None, *, on_frame=None):
+        if self.closed:
+            raise RuntimeError('playback has ended')
+        receipt, row = self._scene.step(now_ns, event)
+        if on_frame is not None:
+            on_frame(receipt)
+        self._deliver(row, receipt['node'] is None)
+        return receipt
+
+    def stop(self):
+        if not self.closed:
+            self._deliver(self.profile.layout.blackout, True)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        if exc_type is None:
+            self.stop()
+        else:
+            try:
+                self.stop()
+            except Exception:
+                pass  # Preserve the caller's original failure.
+
+
+
+class NodeAudio:
+    """Dedicated prevalidated audio handles keyed by node. Missing nodes are silent."""
+
+    def __init__(self, handles):
+        self.handles = dict(handles)
+        if None in self.handles:
+            raise ValueError('terminal node cannot play audio')
+        self.current = self.visit = None
+
+    def select(self, node, visit, offset_ns):
+        if visit == self.visit:
+            return
+        self.stop()
+        self.current = self.handles.get(node)
+        if self.current is not None:
+            self.current.start_at(offset_ns)
+        self.visit = visit
+
+    def check(self):
+        if self.current is not None:
+            self.current.check()
+
+    def stop(self):
+        if self.current is not None:
+            self.current.stop()
+        self.current = self.visit = None
+
+
+class OutputGroup:
+    """Serialize owners of a physical output pair, including cleanup."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._owner = None
+
+    def cancel(self, run):
+        with self._lock:
+            if self._owner is None or self._owner[0] != run or not self._owner[2]:
+                return False
+            self._owner[1].set()
+            return True
+
+    def play(self, run, factory, *, interruptible=False, **options):
+        stop = Event()
+        with self._lock:
+            if self._owner is not None:
+                raise RuntimeError('outputs busy')
+            self._owner = (run, stop, interruptible)
+        try:
+            player, audio = factory()
+            with player:
+                if player._scene.run != run:
+                    raise ValueError('run mismatch')
+                return play(player, audio, cancelled=stop.is_set, **options)
+        finally:
+            with self._lock:
+                self._owner = None
+
+
+def play(player, audio, *, poll=lambda: None, cancelled=lambda: False,
+         clock=monotonic_ns, wait=sleep, wait_readable=None):
+    """Run continuous or per-node audio and interactive lighting on one clock.
+
+    The host provides a dedicated, prevalidated audio handle. start() launches
+    asynchronously, check() raises on playback failure, stop() is idempotent.
+    poll() returns one event or None without blocking. Cancellation returns None.
+    """
+    if player.closed:
+        raise RuntimeError('playback has ended')
+    with player:
+        if cancelled():
+            return None
+        try:
+            # Establish a known output state before the speaker pre-roll.
+            player._deliver(player.profile.layout.blackout, False)
+            per_node = isinstance(audio, NodeAudio)
+            if per_node:
+                audio.select(player._scene.node, player._scene.visit, 0)
+            else:
+                audio.start()
+            previous = clock()
+            epoch = previous + player.profile.audio_lead_ms * 1_000_000
+            # Pre-stage the first output so the receiver latch consumes lead time.
+            advance = min(player.profile.audio_lead_ms, player.latch_ms) * 1_000_000
+            due = epoch - advance
+            render_at = epoch
+            staged = False
+            while not cancelled():
+                audio.check()
+                now = clock()
+                if now < previous:
+                    raise ValueError('clock moved backwards')
+                previous = now
+                player.pump(now)
+                if now < due:
+                    # Wait on the remaining descriptors only. Keep cancellation bounded.
+                    wake = min(due, now + 20_000_000)
+                    if player.pending:
+                        wake = min(wake, player.deadline)
+                        ports = [port for port, _ in player.pending]
+                        if wait_readable is not None:
+                            wait_readable(ports, (wake-now)/1e9)
+                            continue
+                        if wait is sleep and all(hasattr(p, 'fileno') for p in ports):
+                            try:
+                                select(ports, [], [], (wake-now)/1e9)
+                                continue
+                            except (OSError, ValueError):
+                                pass  # Non-selectable serial handles on some platforms.
+                    wait((wake-now)/1e9)
+                    continue
+                elapsed = now - epoch
+                scene = player._scene
+                if elapsed < 0:
+                    track = scene._nodes[scene.node][0]
+                    player.pump(now, track.frame_at(0))
+                    staged = True
+                    due = epoch
+                    continue
+                event = poll()
+                if cancelled():
+                    return None
+                visit = scene.visit
+                receipt, row = scene.step(elapsed, event)
+                if visit != scene.visit or now >= render_at:
+                    if per_node:
+                        audio.select(scene.node, scene.visit, elapsed - scene.started_ns)
+                    if scene.node is None:
+                        return receipt
+                    if not staged or visit != scene.visit or elapsed >= 1_000_000_000 // scene.layout.fps:
+                        player.pump(now, row)
+                    staged = False
+                    fps = scene.layout.fps
+                    frame = scene.layout.frame_index(elapsed - scene.started_ns)
+                    render_at = epoch + scene.started_ns + ((frame + 1) * 1_000_000_000 + fps - 1) // fps
+                track, opening, actions, _ = scene._nodes[scene.node]
+                start = epoch + scene.started_ns
+                due = min(render_at, start + track.duration_ns)
+                if actions:
+                    due = min(due, now + 5_000_000)
+                    if now < start + opening:
+                        due = min(due, start + opening)
+            return None
+        finally:
+            try:
+                player.stop()
+            finally:
+                audio.stop()

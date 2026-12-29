@@ -1,0 +1,78 @@
+name: CueSprocket CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test scenes and install wheel outside source tree
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -m unittest discover -s scenes
+          python3 -m venv "$RUNNER_TEMP/consumer"
+          py="$RUNNER_TEMP/consumer/bin/python"
+          "$py" -m pip wheel --no-deps -w "$RUNNER_TEMP/wheels" ./scenes
+          "$py" -m pip install --no-deps "$RUNNER_TEMP"/wheels/*.whl
+          cd "$RUNNER_TEMP"
+          "$py" -I -c 'from cuesprocket_scenes import InteractiveScene, Track, packet, BLACKOUT; assert len(packet(BLACKOUT, False)) == 77 and len(packet(BLACKOUT, False, cancel=True)) == 464 and len(packet(BLACKOUT, True)) == 9'
+      - name: Exercise both firmware receivers on host
+        if: ${{ !cancelled() }}
+        run: python3 firmware/check.py
+      - name: Rust agent with hardware features
+        if: ${{ !cancelled() }}
+        run: cargo test --manifest-path agent/Cargo.toml --all-features
+      - name: Rust agent without hardware features
+        if: ${{ !cancelled() }}
+        run: cargo test --manifest-path agent/Cargo.toml --no-default-features
+      - uses: erlef/setup-beam@v1
+        if: ${{ !cancelled() }}
+        with:
+          otp-version: '27'
+          elixir-version: '1.18'
+      - name: Test quest registry and sessions
+        if: ${{ !cancelled() }}
+        working-directory: quest
+        run: mix test
+      - name: Exercise offline simulator routes
+        if: ${{ !cancelled() }}
+        run: MIX_INSTALL_DIR="$RUNNER_TEMP/mix-install" elixir simulator/run.exs --check
+      - uses: arduino/setup-arduino-cli@v2
+        if: ${{ !cancelled() }}
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.arduino15/packages
+            ~/.arduino15/staging
+            ~/Arduino/libraries
+          key: nano-ubuntu24-avr1.8.6-neopixel1.12.3
+      - name: Install Nano build dependencies
+        if: ${{ !cancelled() }}
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install arduino:avr@1.8.6
+          arduino-cli lib install 'Adafruit NeoPixel@1.12.3'
+      - name: Compile Nano strip firmware
+        if: ${{ !cancelled() }}
+        run: arduino-cli compile --fqbn arduino:avr:nano firmware/CueReceiver
+      - name: Compile compact Nano strip firmware
+        if: ${{ !cancelled() }}
+        run: arduino-cli compile --fqbn arduino:avr:nano --build-property compiler.cpp.extra_flags=-DCUE_PIXELS=96 firmware/CueReceiver
+      - name: Compile Nano power firmware
+        if: ${{ !cancelled() }}
+        run: arduino-cli compile --fqbn arduino:avr:nano --build-property compiler.cpp.extra_flags=-DCUE_POWER firmware/CueReceiver
