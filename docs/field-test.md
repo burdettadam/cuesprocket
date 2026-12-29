@@ -28,6 +28,10 @@ One lost receipt used to stop unrelated devices. Replaying missed rows would shi
 
 The independent gating test uses 15 rows with constant RGB and changing power. The strip sends five packets (400 bytes) instead of fifteen (1,200 bytes), excluding startup and shutdown. Power still receives all 15 updates. Savings depend on the content. Run python3 -m unittest discover -s scenes for this synthetic case and the virtual-hour test.
 
+## Shared recovery on the Pi (rc.3)
+
+A second 302-second run used the shared FrameLink implementation on both outputs. With a short speaker clip playing, the test ignored one strip reply at 214 seconds. The strip resumed at row 3212 while the power output advanced three rows. Both finished at row 4529 and confirmed blackout. Neither channel exhausted its retries. A separate server-triggered scene completed two RGB advertising sequences alongside 44.1 kHz speaker playback. These observations confirm controller activity. They do not measure perceived synchronization or wearable response.
+
 ## Repeat the experiment
 
 1. Build matching wire v2 receivers. The Nano sketch defaults to a 152-pixel GRB strip on D6. Compile with -DCUE_PIXELS=96 for the compact layout or -DCUE_POWER for D9 PWM. Match the encoder profile to the build. CI compiles all three variants. The compact build was not part of this bench run.

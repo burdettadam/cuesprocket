@@ -2,16 +2,16 @@
 
 ## Pin the source revision
 
-Access requires permission while private. For Elixir, check out the tag next to your application and add {:cuesprocket, path: "../cuesprocket-preview/quest"} to your Mix dependencies.
+For Elixir, check out the tag next to your application and add {:cuesprocket, path: "../cuesprocket-preview/quest"} to your Mix dependencies.
 
 ~~~sh
-git clone --branch v0.1.0-rc.3 --depth 1 https://github.com/burdettadam/cuesprocket-preview.git
-python -m pip install 'cuesprocket-scenes @ git+https://github.com/burdettadam/cuesprocket-preview.git@v0.1.0-rc.3#subdirectory=scenes'
+git clone --branch v0.1.0 --depth 1 https://github.com/burdettadam/cuesprocket-preview.git
+python -m pip install 'cuesprocket-scenes @ git+https://github.com/burdettadam/cuesprocket-preview.git@v0.1.0#subdirectory=scenes'
 ~~~
 
 ~~~toml
 [dependencies]
-cuesprocket-agent = { git = "https://github.com/burdettadam/cuesprocket-preview.git", tag = "v0.1.0-rc.3", features = ["audio", "rfid"] }
+cuesprocket-agent = { git = "https://github.com/burdettadam/cuesprocket-preview.git", tag = "v0.1.0", features = ["audio", "rfid"] }
 ~~~
 
 ## What happens on a tap

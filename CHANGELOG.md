@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0
+
+First source release. Run the Harbor beacon with synthetic inputs, build an offline quest with Elixir, or use the Python player, Rust drivers and Arduino receivers independently.
+
+- Use graph v1 with matching wire v2 receivers. The [integration guide](docs/integration.md) includes pinned installation examples and hardware setup.
+- The implementation is unchanged from rc.3, including independent receiver recovery and the catalog fix for same-size writes within one filesystem clock tick.
+- The graph protocol and optional MagicBand+ support remain experimental. See the [field tests](docs/field-test.md) for measurement limits.
+
 ## 0.1.0-rc.3
 
 - Share per-port timeout recovery and suppress unchanged scaled output before compression. Startup uses immediate blackout. Scheduled playback health separates strip and power counters.
