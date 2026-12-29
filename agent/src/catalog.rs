@@ -17,10 +17,23 @@ struct Item {
     duration_ms: u64,
     sha256: String,
 }
-type Stamp = (u64, u64, i64, i64, u64);
+type Stamp = (u64, u64, i64, i64, u64, Option<[u8; 32]>);
 fn stamp(path: &Path) -> Option<Stamp> {
     let m = fs::metadata(path).ok()?;
-    Some((m.dev(), m.ino(), m.ctime(), m.ctime_nsec(), m.len()))
+    // Two writes can share the same inode, length and kernel clock tick.
+    // Give recent files a content stamp until the timestamp is stable.
+    // Switching to the metadata-only stamp deliberately invalidates once.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    let digest = if m.ctime().saturating_add(2) >= now.as_secs() as i64 {
+        let mut hash = Sha256::new();
+        std::io::copy(&mut fs::File::open(path).ok()?, &mut hash).ok()?;
+        Some(hash.finalize().into())
+    } else {
+        None
+    };
+    Some((m.dev(), m.ino(), m.ctime(), m.ctime_nsec(), m.len(), digest))
 }
 #[derive(PartialEq)]
 struct Key {
@@ -198,6 +211,13 @@ mod tests {
         c.get("pulse", 1, 1000, 64, 0).unwrap();
         assert_eq!(c.entries.len(), 64);
         assert!(!c.entries.iter().any(|(key, _)| key.lead == 1));
+        let original = dir.join("pulse.rgb");
+        fs::write(&original, vec![0; frames.len()]).unwrap();
+        assert!(c.get("pulse", 1, 1000, 0, 0).is_none());
+        let replacement = dir.join("staged");
+        fs::write(&replacement, &frames).unwrap();
+        fs::rename(replacement, original).unwrap();
+        assert!(c.get("pulse", 1, 1000, 0, 0).is_some());
         fs::write(dir.join("extra.json"), "[]").unwrap();
         assert!(c.get("pulse", 1, 1000, 0, 0).is_none());
         fs::remove_dir_all(dir).unwrap();
