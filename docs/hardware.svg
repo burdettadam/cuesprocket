@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="394" viewBox="0 0 800 394" role="img" aria-labelledby="title">
+<title id="title">Independent USB links to strip and PWM boards. Nominal raw transmission and delay within one frame.</title>
+<rect width="800" height="394" rx="12" fill="#101b2a"/>
+<g font-family="sans-serif" font-size="18" fill="#eef6ff">
+<text x="24" y="36" fill="#79edd2">SIGNALS / common reference for each non-isolated input</text>
+<path stroke="#a6b9cb" stroke-width="3" fill="none" d="M162 119H204V84H299M204 119V157H299M472 84H600M472 157H600"/>
+<path fill="#a6b9cb" d="M299 84l-12 -6v12z M299 157l-12 -6v12z M600 84l-12 -6v12z M600 157l-12 -6v12z"/>
+<g text-anchor="middle">
+<rect x="12" y="95" width="162" height="48" rx="9" fill="#263d53"/><text x="93" y="125">Linux host</text>
+<rect x="304" y="60" width="162" height="48" rx="9" fill="#263d53"/><text x="385" y="90">Strip Nano</text>
+<rect x="304" y="133" width="162" height="48" rx="9" fill="#263d53"/><text x="385" y="163">Power Nano</text>
+<rect x="608" y="60" width="162" height="48" rx="9" fill="#263d53"/><text x="689" y="90">Strip DIN</text>
+<rect x="608" y="133" width="162" height="48" rx="9" fill="#263d53"/><text x="689" y="163">Driver input</text>
+<text x="250" y="74">USB</text><text x="250" y="147">USB</text>
+<text x="535" y="74">D6 data</text><text x="535" y="147">D9 PWM</text></g>
+<text x="24" y="224" fill="#79edd2">ONE FRAME / nominal times from first byte, 152 pixels</text>
+<text x="24" y="268">Strip</text><text x="24" y="310">Power</text>
+<path stroke="#354d62" stroke-width="22" d="M120 262H748M120 304H748"/>
+<path stroke="#79edd2" stroke-width="22" d="M120 262H499.4M120 304H127.4"/>
+<path stroke="#ffba67" stroke-width="3" d="M534.5 242V328"/>
+<text x="143" y="268" fill="#101b2a">40.28 ms raw</text><text x="143" y="310">0.78 ms raw</text>
+<text x="120" y="355">0 ms</text><text x="534" y="355" text-anchor="middle" fill="#ffba67">44 ms target</text><text x="748" y="355" text-anchor="end">66.67 ms</text>
+</g></svg>

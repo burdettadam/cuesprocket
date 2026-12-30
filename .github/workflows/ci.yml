@@ -35,7 +35,19 @@ jobs:
           "$py" -I -c 'from cuesprocket_scenes import InteractiveScene, Track, packet, BLACKOUT; assert len(packet(BLACKOUT, False)) == 77 and len(packet(BLACKOUT, False, cancel=True)) == 464 and len(packet(BLACKOUT, True)) == 9'
       - name: Exercise both firmware receivers on host
         if: ${{ !cancelled() }}
-        run: python3 firmware/check.py
+        run: python3 firmware/check.py --sanitize
+      - name: Check Python, receiver formatting and Rust diagnostics
+        run: |
+          python3 -m venv "$RUNNER_TEMP/lint"
+          . "$RUNNER_TEMP/lint/bin/activate"
+          pip install ruff==0.11.12 clang-format==18.1.8 playwright==1.52.0
+          ruff check --select E9,F scenes simulator examples firmware
+          clang-format --dry-run --Werror firmware/bench.cpp firmware/check.cpp firmware/CueReceiver/Receiver.h firmware/CueReceiver/CueReceiver.ino
+          python simulator/trace.py --check
+          CUE_CHROME=$(command -v google-chrome) python simulator/check_demo.py
+          python firmware/benchmark.py "$RUNNER_TEMP/results"
+          diff -u docs/compression.svg "$RUNNER_TEMP/results/compression.svg"
+          cargo clippy --manifest-path agent/Cargo.toml --all-targets --all-features -- -D warnings
       - name: Rust agent with hardware features
         if: ${{ !cancelled() }}
         run: cargo test --manifest-path agent/Cargo.toml --all-features
@@ -69,15 +81,13 @@ jobs:
           arduino-cli core update-index
           arduino-cli core install arduino:avr@1.8.6
           arduino-cli lib install 'Adafruit NeoPixel@1.12.3'
-      - name: Compile Nano strip firmware
+      - name: Compile all Nano variants and record resource usage
         if: ${{ !cancelled() }}
-        run: arduino-cli compile --fqbn arduino:avr:nano firmware/CueReceiver
-      - name: Compile compact Nano strip firmware
-        if: ${{ !cancelled() }}
-        run: arduino-cli compile --fqbn arduino:avr:nano --build-property compiler.cpp.extra_flags=-DCUE_PIXELS=96 firmware/CueReceiver
-      - name: Compile Nano power firmware
-        if: ${{ !cancelled() }}
-        run: arduino-cli compile --fqbn arduino:avr:nano --build-property compiler.cpp.extra_flags=-DCUE_POWER firmware/CueReceiver
+        shell: bash
+        run: |
+          sh firmware/build.sh | tee "$RUNNER_TEMP/nano.log"
+          echo '### Nano flash and static RAM' >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^(Nano |Sketch uses|Global variables)' "$RUNNER_TEMP/nano.log" | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
       - name: Run hardware-free station and check Rust formatting
         run: |
           cargo fmt --manifest-path agent/Cargo.toml -- --check

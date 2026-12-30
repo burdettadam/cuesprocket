@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Harbor beacon | CueSprocket</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#091520;color:#eff7ff;font:16px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:clamp(16px,5vw,44px)}header,section{border-bottom:1px solid #345064;padding:20px 0}
+h1,h2,p{margin:0 0 12px}h1{font-size:clamp(32px,6vw,52px);letter-spacing:-.04em}h2{font-size:21px}
+small,output{color:#79edd2;font:600 14px/1.6 monospace}small{letter-spacing:.1em}p{color:#bdceda}
+button{font:inherit;font-weight:600;padding:10px 16px;border:1px solid #53768e;border-radius:9px;background:#183044;color:inherit;cursor:pointer}
+button:hover:not(:disabled),button.primary{background:#79edd2;color:#112636}button:disabled{opacity:.48;cursor:default}button:focus-visible{outline:3px solid #ffbb69}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+#strip{display:grid;grid-template-columns:repeat(19,1fr);gap:5px;margin:20px 0;--lamp:#2c4253}
+i{border-radius:5px;background:var(--lamp);height:clamp(8px,2vw,16px)}progress,meter{width:100%;accent-color:#79edd2}progress{height:8px;margin-bottom:14px}
+#trace{display:grid;grid-template-columns:repeat(10,1fr);gap:4px;margin:12px 0}b{padding:7px 0;text-align:center;font:600 13px monospace;border-radius:5px;background:#243c50;color:#bcd0de}b.ok{background:#79edd2;color:#102b32}b.loss{background:#ffb458;color:#301805}
+</style>
+<main>
+<header><small>CUESPROCKET / OFFLINE SIMULATION</small><h1>Harbor beacon</h1>
+<p>Start the beacon, then choose a tag or phone within six seconds. Let the timer expire to see a blackout.</p>
+<div class="row"><button id="start" class="primary">Start beacon</button><button id="rfid" disabled>Scan tag</button><button id="phone" disabled>Tap phone</button></div></header>
+<section><div class="row"><h2 id="status" aria-live="polite">Ready</h2><output id="time">6.0 s</output></div>
+<progress id="timeline" aria-label="Time remaining" max="1" value="1"></progress>
+<div class="row"><small>152 PIXELS</small><output id="bytes">No packets</output></div>
+<div id="strip" aria-hidden="true"></div>
+<div class="row"><label for="power">PWM duty</label><output id="duty">0%</output></div><meter id="power" max="255" value="0"></meter></section>
+<section><h2>What if a reply gets lost?</h2><p>Replay ten changing frames in slow motion. The strip misses a reply on row 2. Watch the power output keep advancing.</p>
+<button id="loss">Drop a strip reply</button><div id="trace" aria-label="Strip above, power below"></div><output id="log" aria-live="polite">Top row: strip / bottom row: power</output></section>
+<p>Generated from CueSprocket's Python scene evaluator and receiver links. Timing is illustrative. No devices or network connections are used.</p>
+</main>
+<script>
+const fixture = {"states":{"rfid":{"v":1,"run":"demo","visit":1,"node":"tag","started_ns":250000000,"status":"accepted","duration_ms":800,"rgb":[255,140,32],"power":32,"strip":[96,52,12],"bytes":[80,9]},"phone":{"v":1,"run":"demo","visit":1,"node":"phone","started_ns":250000000,"status":"accepted","duration_ms":800,"rgb":[48,255,160],"power":48,"strip":[18,96,60],"bytes":[80,9]},"start":{"v":1,"run":"demo","visit":0,"node":"prompt","started_ns":0,"status":"tick","duration_ms":6000,"rgb":[12,80,160],"power":0,"strip":[4,30,60],"bytes":[80,9]}},"open_ms":250,"events":[[0,"Strip","Update confirmed",79],[0,"Power","Update confirmed",9],[1,"Strip","Update confirmed",80],[1,"Power","Update confirmed",9],[2,"Strip","Reply lost",80],[2,"Power","Update confirmed",9],[3,"Power","Update confirmed",9],[4,"Strip","Blackout confirmed",464],[4,"Power","Update confirmed",9],[5,"Strip","Update confirmed",80],[5,"Power","Update confirmed",9],[6,"Strip","Update confirmed",80],[6,"Power","Update confirmed",9],[7,"Strip","Update confirmed",80],[7,"Power","Update confirmed",9],[8,"Strip","Update confirmed",80],[8,"Power","Update confirmed",9],[9,"Strip","Update confirmed",80],[9,"Power","Update confirmed",9]]};
+const el = id => document.getElementById(id);
+const strip = el('strip');
+for (let i=0;i<152;i++) strip.append(document.createElement('i'));
+let active, began, animation;
+function inputs(enabled) {
+  el('rfid').disabled = el('phone').disabled = !enabled;
+}
+function show(key, title) {
+  cancelAnimationFrame(animation);
+  inputs(false);
+  active = key;
+  const state = fixture.states[key];
+  el('status').textContent = title;
+  strip.style.setProperty('--lamp', state ? 'rgb('+state.rgb.join(',')+')' : '#2c4253');
+  el('power').value = state ? state.power * 2 : 0;
+  el('duty').textContent = Math.round(100 * el('power').value / 255)+'%';
+  el('bytes').textContent = state ? state.bytes.join(' + ')+' B / strip + power' : 'Outputs off';
+  began = performance.now();
+  if (state) tick();
+}
+function tick() {
+  const elapsed = performance.now()-began;
+  const duration = fixture.states[active].duration_ms;
+  const left = Math.max(0,duration-elapsed);
+  el('timeline').value = left/duration;
+  el('time').textContent = (left/1000).toFixed(1)+' s';
+  if (!left) return show(null, active==='start' ? 'Timed out' : 'Choice complete');
+  inputs(active==='start' && elapsed>=fixture.open_ms);
+  animation = requestAnimationFrame(tick);
+}
+el('start').onclick = () => show('start','Waiting for a tap');
+for (const key of ['rfid','phone']) el(key).onclick = () => {
+  const elapsed = performance.now()-began;
+  if (active==='start' && elapsed>=fixture.open_ms && elapsed<fixture.states.start.duration_ms)
+    show(key,key==='rfid' ? 'Tag accepted' : 'Phone accepted');
+};
+const cells = Array.from({length:20},(_,i)=>{
+  const cell = document.createElement('b');
+  cell.textContent = i%10;
+  el('trace').append(cell);
+  return cell;
+});
+el('loss').onclick = () => {
+  el('loss').disabled = true;
+  for (const cell of cells) cell.className = '';
+  let row = 0;
+  const replay = setInterval(()=>{
+    const messages = [];
+    for (const [index,name,status,bytes] of fixture.events) {
+      if (index!==row) continue;
+      const cell = cells[row+(name==='Strip'?0:10)];
+      cell.className = status==='Update confirmed'?'ok':'loss';
+      cell.title = name+' / '+status+' / '+bytes+' B';
+      messages.push(cell.title);
+    }
+    if (messages.length===1) messages.unshift('Strip waiting');
+    el('log').textContent = messages.join('  |  ');
+    if (++row===10) {
+      clearInterval(replay);
+      el('log').textContent = 'Strip resumed on row 5 after blackout on row 4. Power confirmed all 10.';
+      el('loss').disabled = false;
+    }
+  },500);
+};
+</script>
+</html>
