@@ -6,7 +6,7 @@ CueSprocket turns a tag scan or phone tap into a timed light show. It tracks que
 
 ![Harbor beacon simulation showing amber for a tag, mint for a phone and darkness on timeout](docs/beacon.gif)
 
-**[Download the offline demo](https://github.com/burdettadam/cuesprocket/raw/refs/heads/main/docs/beacon.html)** and open the HTML file in a browser. Step through real WebAssembly receivers, delay replies or disconnect a controller.
+**[Try the interactive demo](https://burdettadam.github.io/cuesprocket/)** — Scan a virtual tag, tap a phone or disconnect a controller. The WebAssembly receivers run in your browser.
 
 [Engineering case study](docs/engineering.md) | [Hardware reference](docs/hardware.md) | [Pi measurements](docs/field-test.md)
 
