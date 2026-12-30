@@ -8,7 +8,7 @@ defmodule Renderer do
   use GenServer
 
   def start_link, do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
-  def evaluate(args), do: GenServer.call(__MODULE__, args, 3000)
+  def evaluate(args), do: GenServer.call(__MODULE__, args, 10_000)
 
   def init(nil) do
     Process.flag(:trap_exit, true)
@@ -16,6 +16,8 @@ defmodule Renderer do
   end
 
   def handle_call(args, _, current) do
+    # Allow the initial serial reset before accepting station input.
+    timeout = if is_nil(current), do: 8_000, else: 2_000
     port = current || Port.open({:spawn_executable, System.find_executable("python3")}, [
       :binary, :exit_status, {:line, 4096}, {:args, ["-B", Path.join(__DIR__, "beacon.py")]}
     ])
@@ -26,7 +28,7 @@ defmodule Renderer do
         {^port, _} -> reset(port)
         {:EXIT, ^port, _} -> reset(port)
       after
-        2000 -> reset(port)
+        timeout -> reset(port)
       end
     rescue
       ArgumentError -> reset(port)
@@ -184,6 +186,10 @@ defmodule StationRouter do
 end
 
 {:ok, _} = Renderer.start_link()
+if System.get_env("CUE_BUILD") do
+  {:ok, ready} = Renderer.evaluate(["outputs", nil])
+  %{"state" => "ready"} = Jason.decode!(ready)
+end
 :persistent_term.put({Beacon, :epoch}, :crypto.strong_rand_bytes(16))
 db = unless "--check" in System.argv(), do: System.get_env("CUESPROCKET_DB")
 {:ok, _} = CueSprocket.Session.start_link(package: Beacon, name: DemoStation, store_path: db)

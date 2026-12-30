@@ -5,8 +5,9 @@ Use a clean Linux checkout. The verification script tests committed HEAD. Instal
 ~~~sh
 python3 -m venv .venv
 . .venv/bin/activate
-pip install ziglang==0.13.0 playwright==1.52.0
+pip install ziglang==0.13.0 playwright==1.52.0 pyserial==3.5
 sh verify.sh
+python simulator/check_serial.py
 python firmware/check.py --sanitize
 python firmware/check.py --arm64
 CUE_CHROME=$(command -v google-chrome) python simulator/check_demo.py

@@ -40,7 +40,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/lint"
           . "$RUNNER_TEMP/lint/bin/activate"
-          pip install ruff==0.11.12 clang-format==18.1.8 playwright==1.52.0 ziglang==0.13.0
+          pip install ruff==0.11.12 clang-format==18.1.8 playwright==1.52.0 ziglang==0.13.0 pyserial==3.5
           ruff check --select E9,F scenes simulator examples firmware
           clang-format --dry-run --Werror firmware/virtual.cpp firmware/bench.cpp firmware/check.cpp firmware/CueReceiver/Receiver.h firmware/CueReceiver/CueReceiver.ino
           python simulator/conformance.py
@@ -72,7 +72,11 @@ jobs:
         run: mix test
       - name: Exercise offline simulator routes
         if: ${{ !cancelled() }}
-        run: MIX_INSTALL_DIR="$RUNNER_TEMP/mix-install" python3 simulator/station.py --check
+        run: |
+          export MIX_INSTALL_DIR="$RUNNER_TEMP/mix-install"
+          . "$RUNNER_TEMP/lint/bin/activate"
+          python simulator/station.py --check
+          python simulator/check_serial.py
       - uses: arduino/setup-arduino-cli@v2
         if: ${{ !cancelled() }}
       - uses: actions/cache@v5

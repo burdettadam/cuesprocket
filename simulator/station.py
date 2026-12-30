@@ -38,6 +38,8 @@ class Station:
                 self.ports.append(port)
                 stack.callback(port.close)
         stack.callback(self.stop)
+        # Verify order and protocol with a paired blackout before reporting ready.
+        self.player({}).stop()
 
     def stop(self):
         self.cancel.set()
@@ -56,17 +58,22 @@ class Station:
                 self.status = {"state": "stopped"}
         return self.status
 
-    def run(self, cue):
+    def player(self, cue):
         from beacon import tracks, solid
-        from cuesprocket_scenes import BinaryPlayer, InteractiveScene, play
+        from cuesprocket_scenes import BinaryPlayer, InteractiveScene
+
+        track = tracks.get(cue.get("node")) or solid([20, 100, 120], 0, 500)
+        node = dict(track="cue", open_ms=0, on={}, next=None)
+        scene = InteractiveScene(
+            "station", dict(v=1, start="cue", nodes={"cue": node}), {"cue": track}
+        )
+        return BinaryPlayer(scene, *self.ports)
+
+    def run(self, cue):
+        from cuesprocket_scenes import play
 
         try:
-            track = tracks.get(cue.get("node")) or solid([20, 100, 120], 0, 500)
-            node = dict(track="cue", open_ms=0, on={}, next=None)
-            scene = InteractiveScene(
-                "station", dict(v=1, start="cue", nodes={"cue": node}), {"cue": track}
-            )
-            player = BinaryPlayer(scene, *self.ports)
+            player = self.player(cue)
             play(player, cancelled=self.cancel.is_set)
             self.status = player.health()
         except Exception as error:
