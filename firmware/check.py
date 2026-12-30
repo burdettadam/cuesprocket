@@ -1,5 +1,6 @@
 """Run from a checkout with Python 3 and a C++11 compiler."""
 
+import os
 import random
 import subprocess
 import sys
@@ -11,6 +12,23 @@ sys.path.insert(0, str(here.parent / "scenes"))
 from cuesprocket_scenes import STRIDE, packet, FrameFormat, ReceiverProfile
 
 with TemporaryDirectory() as tmp:
+    arm = "--arm64" in sys.argv
+    compiler = (
+        [
+            sys.executable,
+            "-m",
+            "ziglang",
+            "c++",
+            "-target",
+            "aarch64-linux-musl",
+            "-nostdlib++",
+            "-lc",
+            "-O2",
+        ]
+        if arm
+        else ["c++"]
+    )
+    runner = [os.getenv("QEMU_AARCH64", "qemu-aarch64")] if arm else []
     exe = Path(tmp) / "check"
     flags = (
         ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie"]
@@ -19,7 +37,7 @@ with TemporaryDirectory() as tmp:
     )
     subprocess.run(
         [
-            "c++",
+            *compiler,
             *flags,
             "-std=c++11",
             "-Wall",
@@ -32,7 +50,8 @@ with TemporaryDirectory() as tmp:
         check=True,
     )
     rows = [bytes((i + j) % 256 for j in range(STRIDE)) for i in range(256)]
-    stream = bytearray().join(
+    stream = bytearray(packet(bytes([96]) * STRIDE, False, delay_ms=44, compress=False))
+    stream += bytearray().join(
         packet(row, tx, seq=i, delay_ms=50, compress=False)
         for tx in (False, True)
         for i, row in enumerate(rows)
@@ -76,6 +95,6 @@ with TemporaryDirectory() as tmp:
             + packet(row, False, compress=False)[1:-7]
         )
     assert min(sizes) < 100 and max(sizes) == 464
-    subprocess.run([str(exe)], input=stream, check=True)
+    subprocess.run([*runner, str(exe)], input=stream, check=True)
     print("Verified adaptive packets, CRC failures and watchdog:", len(samples))
     print("Receiver layouts passed 1024 packet and recovery cases.")

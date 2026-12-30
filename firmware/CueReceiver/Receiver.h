@@ -90,6 +90,10 @@ template <uint16_t N> class Receiver {
             sink.ack(seq, N);
         }
         if (owner == Stream && now - lastFrame > WatchdogMs) {
+            // Blackout may erase the sink's staging buffer. Require fresh sync
+            // and leave the interrupted sequence unacknowledged for link recovery.
+            cursor = Waiting;
+            pending = false;
             owner = Idle;
             sink.off();
         }

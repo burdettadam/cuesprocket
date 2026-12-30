@@ -1,6 +1,9 @@
 #include "CueReceiver/Receiver.h"
-#include <cassert>
-#include <cstdio>
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <assert.h>
+#include <stdio.h>
 
 template <unsigned N> struct Sink {
     unsigned frames = 0, stops = 0;
@@ -61,7 +64,47 @@ void boundaries() {
     static_assert(sizeof(rx) == sizeof(cuesprocket::Receiver<456>),
                   "Parser must not buffer a strip");
 }
+// NeoPixel blackout destroys staged bytes. An interrupted frame must never be acknowledged.
+struct SharedBuffer : Sink<456> {
+    void off() {
+        ++stops;
+        for (auto &v : value)
+            v = 0;
+    }
+    void ack(uint16_t, uint16_t width) {
+        assert(width == 456);
+        ++replies;
+    }
+    unsigned replies = 0;
+};
+void watchdog() {
+    uint8_t data[464];
+    assert(fread(data, 1, sizeof data, stdin) == sizeof data);
+    const uint32_t start = 0xffffff00U;
+    for (unsigned split = 1; split <= sizeof data; ++split) {
+        cuesprocket::Receiver<456> rx;
+        SharedBuffer sink;
+        auto send = [&](uint32_t now) {
+            for (auto b : data)
+                rx.feed(b, now, sink);
+            rx.poll(now + 44, sink);
+        };
+        send(start);
+        for (unsigned j = 0; j < split; j++)
+            rx.feed(data[j], start + 344, sink);
+        rx.poll(start + 364, sink);
+        assert(sink.stops == 0);
+        rx.poll(start + 365, sink);
+        for (unsigned j = split; j < sizeof data; j++)
+            rx.feed(data[j], start + 366, sink);
+        rx.poll(start + 388, sink);
+        assert(sink.replies == 1 && sink.frames == 1 && sink.stops == 1 && !rx.busy());
+        send(start + 400);
+        assert(sink.replies == 2 && sink.frames == 2 && sink.value[0] == 72);
+    }
+}
 int main() {
+    watchdog();
     boundaries();
     check<456>();
     check<1>();
