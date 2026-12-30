@@ -17,11 +17,15 @@ I kept tracks on the host and made each receiver responsible for one pending fra
 
 A Python-only [example](../examples/basic-player/run.py) can exercise both outputs. The Elixir demo uses Python without Rust or attached boards. A physical host supplies dispatch and device access. The offline lab runs the C++ receiver in WebAssembly. Python generates the input packets. The browser models a host and synthetic deadlines.
 
+## Harbor Lights
+
+[The scene](../simulator/harbor.py) generates 240 rows and a final blackout. The Python player samples a Track and encodes two packets per row. The browser runs each packet through its own compiled receiver and checks the acknowledgement before caching output values. The audio clock selects the row, including after a seek. The waveform shows peaks from the same mono buffer that plays the firework effects. The packet flow animation illustrates routing. It does not measure hardware latency.
+
 ## A failure worth reproducing
 
 An old recovery policy stopped both outputs when one lost a reply. Retrying the missed row might replay a stale effect. I moved recovery into FrameLink, with a separate instance per output. A late acknowledgement cannot release the barrier because the cancel has its own sequence number.
 
-Open [beacon.html](beacon.html) locally and press **Step** twice, arm **Lose next ACK** on the strip, then step four more times. The [fixture generator](../simulator/trace.py) builds the receivers and a changing row every 66.67 ms.
+Open the [interactive demo](https://burdettadam.github.io/cuesprocket/), expand **Explore tag choices and receiver faults** and press **Step** twice, arm **Lose next ACK** on the strip, then step four more times. The [fixture generator](../simulator/trace.py) builds the receivers and a changing row every 66.67 ms.
 
 | Row | Strip | Power |
 | --- | --- | --- |

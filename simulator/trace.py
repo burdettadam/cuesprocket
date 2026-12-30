@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 from beacon import evaluate, tracks
+from harbor import harbor
 from cuesprocket_scenes import FrameLink
 
 
@@ -74,7 +75,7 @@ def fixture():
     for state in states.values():
         row = tracks[state["node"]].frame_at(0)
         state["bytes"] = [len(FrameLink(tx).prepare(row, 0)) for tx in (False, True)]
-    return dict(states=states, open_ms=250, links=[lab(False), lab(True)])
+    return dict(show=harbor(), states=states, open_ms=250, links=[lab(False), lab(True)])
 
 
 if __name__ == "__main__":

@@ -40,6 +40,48 @@ with sync_playwright() as playwright:
     )
     page.goto((Path(__file__).resolve().parents[1] / "docs" / "beacon.html").as_uri())
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    # Capture the actual source buffer before playback to check impact timing.
+    page.evaluate("""() => {
+      const start = AudioBufferSourceNode.prototype.start;
+      AudioBufferSourceNode.prototype.start = function(...args) {
+        const data = this.buffer.getChannelData(0), n = this.buffer.sampleRate / fixture.show.fps;
+        window.impactPeaks = fixture.show.bursts.map(([i]) => {
+          const peak = j => data.slice(j*n, (j+1)*n).reduce((a,b) => Math.max(a,Math.abs(b)),0);
+          return [i, peak(i), i ? peak(i-1) : 0];
+        });
+        return start.apply(this,args);
+      };
+    }""")
+    launch = page.locator("#launch")
+    seek = page.locator("#seek")
+    launch.click()
+    expect(launch).to_contain_text("Pause")
+    page.wait_for_function("document.querySelector('#seek').valueAsNumber > .12")
+    launch.click()
+    expect(launch).to_contain_text("Play")
+    peaks = page.evaluate("window.impactPeaks")
+    assert len(peaks) == 17 and all(peak > before for _, peak, before in peaks), peaks
+    from harbor import frame
+    from cuesprocket_scenes import packet
+
+    for index, _, _ in peaks:
+        seek.fill(str((index * 100 // 15 + 1) / 100))
+        expect(page.locator("#rgbData")).to_contain_text(f"ACK {index}")
+        duty = packet(frame(index), True)[1] * 2
+        expect(page.locator("#powerData")).to_have_text(
+            f"{round(100 * duty / 255)}% · ACK {index}"
+        )
+    page.locator("#sound").click()
+    expect(page.locator("#level")).to_have_text("Muted")
+    seek.fill("15.7")
+    launch.click()
+    expect(launch).to_contain_text("Replay", timeout=10000)
+    expect(page.locator("#powerData")).to_contain_text("0% · ACK 240")
+    page.locator("#rewind").click()
+    expect(seek).to_have_value("0")
+    page.locator("#sound").click()
+    assert not errors, errors
+    page.locator("#lab > summary").click()
     expect(page.locator("#strip i")).to_have_count(152)
     page.clock.install()
     page.clock.pause_at(page.evaluate("Date.now()+1000"))
