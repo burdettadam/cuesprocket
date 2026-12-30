@@ -124,39 +124,48 @@ defmodule StationPage do
   end
   def call(conn, :action) do
     if get_req_header(conn, "x-cuesprocket") == ["demo"] do
-      event = case get_req_header(conn, "x-cue-run") do
-        [] -> %{type: :tap}
-        [run] -> %{type: :choice, run: run}
-        _ -> %{type: :choice, run: nil}
-      end
-      result = case conn.path_params["cmd"] do
-        "phone" ->
-          token = fetch_cookies(conn).req_cookies["cue_demo"]
-          render_tap(Session.tap_phone(DemoStation, token, event), "first")
-        "arm" -> render_tap(Session.tap_tag(DemoStation, "first", %{type: :arm}), "first")
-        cmd when cmd in ["guest", "rfid"] ->
-          player = if cmd == "guest", do: "second", else: "first"
-          render_tap(Session.tap_tag(DemoStation, player, event), player)
-        cmd -> action(cmd)
-      end
-      status = Session.status(DemoStation)
-      window = case Session.progress(DemoStation, "first") do
-        {:ok, state} -> Beacon.prompt(state)
-        :error -> nil
-      end
-      body = Map.merge(status, result) |> Map.put(:window, window)
-      body = if System.get_env("CUE_BUILD") do
-        cue = if conn.path_params["cmd"] == "pause", do: %{}, else: List.first(Map.get(result, :scenes, []))
-        case Renderer.evaluate(["outputs", cue]) do
-          {:ok, json} -> Map.put(body, :outputs, Jason.decode!(json))
-          _ -> Map.put(body, :outputs, %{state: :failed})
-        end
-      else
-        body
-      end
+      # One mailbox orders admission, pause, and output dispatch together.
+      body = Agent.get_and_update(StationOrder, fn previous ->
+        generation = previous + 1
+        {execute(conn, generation), generation}
+      end, 30_000)
       conn |> put_resp_content_type("application/json") |> send_resp(200, Jason.encode!(body))
     else
       send_resp(conn, 403, "Local demo only")
+    end
+  end
+
+  defp execute(conn, generation) do
+    event = case get_req_header(conn, "x-cue-run") do
+      [] -> %{type: :tap}
+      [run] -> %{type: :choice, run: run}
+      _ -> %{type: :choice, run: nil}
+    end
+    result = case conn.path_params["cmd"] do
+      "phone" ->
+        token = fetch_cookies(conn).req_cookies["cue_demo"]
+        render_tap(Session.tap_phone(DemoStation, token, event), "first")
+      "arm" -> render_tap(Session.tap_tag(DemoStation, "first", %{type: :arm}), "first")
+      cmd when cmd in ["guest", "rfid"] ->
+        player = if cmd == "guest", do: "second", else: "first"
+        render_tap(Session.tap_tag(DemoStation, player, event), player)
+      cmd -> action(cmd)
+    end
+    status = Session.status(DemoStation)
+    window = case Session.progress(DemoStation, "first") do
+      {:ok, state} -> Beacon.prompt(state)
+      :error -> nil
+    end
+    body = Map.merge(status, result) |> Map.put(:window, window)
+    if System.get_env("CUE_BUILD") do
+      cue = if conn.path_params["cmd"] == "pause", do: %{}, else: List.first(Map.get(result, :scenes, []))
+      cue = if cue, do: Map.put(cue, "generation", generation)
+      case Renderer.evaluate(["outputs", cue]) do
+        {:ok, json} -> Map.put(body, :outputs, Jason.decode!(json))
+        _ -> Map.put(body, :outputs, %{state: :failed})
+      end
+    else
+      body
     end
   end
 
@@ -193,6 +202,7 @@ end
 :persistent_term.put({Beacon, :epoch}, :crypto.strong_rand_bytes(16))
 db = unless "--check" in System.argv(), do: System.get_env("CUESPROCKET_DB")
 {:ok, _} = CueSprocket.Session.start_link(package: Beacon, name: DemoStation, store_path: db)
+{:ok, _} = Agent.start_link(fn -> 0 end, name: StationOrder)
 if "--check" in System.argv() do
   page = StationRouter.call(Plug.Test.conn(:get, "/"), StationRouter.init([]))
   %{value: token, http_only: true} = page.resp_cookies["cue_demo"]
@@ -237,6 +247,14 @@ if "--check" in System.argv() do
     Process.sleep(1100)
     %{"outputs" => %{"state" => "stopped", "strip" => %{"sent" => n}, "power" => %{"sent" => m}}} = post.("status")
     true = n > 0 and m > 0
+  end
+  # Parallel pauses and taps may arrive in either order. A completed pause
+  # must leave outputs stopped, even after all in-flight requests return.
+  tasks = for cmd <- ["rfid", "pause", "phone"], do: Task.async(fn -> post.(cmd) end)
+  Enum.each(tasks, &Task.await(&1, 10_000))
+  %{"mode" => "entertainment"} = status = post.("status")
+  if System.get_env("CUE_BUILD") do
+    %{"outputs" => %{"state" => "stopped"}} = status
   end
   IO.puts("Station route checks passed")
 else

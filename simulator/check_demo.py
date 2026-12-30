@@ -4,6 +4,31 @@ import os
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
+import beacon  # Load scene package from the same checkout as the station.
+from cuesprocket_scenes import FrameLink
+
+
+def recovery_trace(power, lost):
+    """Sample the production state machine at the browser's 15 Hz steps."""
+    link = FrameLink(power)
+    reply = None
+    confirmed = 0
+    for i in range(12):
+        now = round(i * 1000 / 15) / 1000
+        if reply is not None:
+            assert link.accept(reply, now)
+            reply = None
+            confirmed += 1
+        frame = link.expire(now)
+        if not link.expected:
+            row = bytes([i * 20]) * len(beacon.tracks["tag"].frame_at(0))
+            frame = link.prepare(row, now)
+        if frame and i != lost:
+            reply = link.expected
+        op = None if frame is None else "Blackout" if frame[-7] == 2 else "Show"
+        yield op, f"{confirmed} ACK / {link.misses} TIMEOUT / {link.resyncs} RECOVERED"
+
+
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(executable_path=os.getenv("CUE_CHROME"))
     page = browser.new_page(offline=True, viewport={"width": 360, "height": 780})
@@ -47,15 +72,18 @@ with sync_playwright() as playwright:
     assert not errors, errors
     for name, other in [("striplink", "powerlink"), ("powerlink", "striplink")]:
         click("#reset")
-        steps(2)
-        click("#" + name + " .drop")
-        steps(3)
-        expect(page.locator("#" + name + " output")).to_contain_text("Blackout 4")
-        steps(1)
-        expect(page.locator("#" + name + " small")).to_contain_text("1 RECOVERED")
-        expect(page.locator("#" + other + " small")).to_contain_text(
-            "5 ACK / 0 TIMEOUT"
-        )
+        for i, (op, counts) in enumerate(recovery_trace(name == "powerlink", 2)):
+            if i == 2:
+                click("#" + name + " .drop")
+            steps(1)
+            expect(page.locator("#" + name + " small")).to_contain_text(counts)
+            if op:
+                expect(page.locator("#" + name + " output")).to_contain_text(
+                    f"{op} {i}"
+                )
+            expect(page.locator("#" + other + " small")).to_contain_text(
+                f"{i} ACK / 0 TIMEOUT"
+            )
     click("#reset")
     page.locator("#powerlink input[type=range]").fill("110")
     steps(3)

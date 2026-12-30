@@ -15,7 +15,14 @@ from receiver import build, load, VirtualPort
 class Station:
     def __init__(self, stack):
         self.task = None
-        self.cancel = Event()
+        import beacon
+
+        self.tracks = beacon.tracks
+        self.fallback = beacon.solid([20, 100, 120], 0, 500)
+        from cuesprocket_scenes import OutputGroup
+
+        self.group = OutputGroup()
+        self.generation = 0
         self.status = {"state": "ready"}
         self.ports = []
         if os.getenv("CUE_PORTS"):
@@ -42,42 +49,53 @@ class Station:
         self.player({}).stop()
 
     def stop(self):
-        self.cancel.set()
         if self.task:
+            self.group.cancel(f"g{self.generation}")
             self.task.join()
+            self.task = None
 
     def dispatch(self, cue):
-        if cue is not None:
-            self.stop()
-            if cue.get("duration_ms"):
-                self.cancel.clear()
-                self.status = {"state": "playing"}
-                self.task = Thread(target=self.run, args=(cue,), daemon=True)
-                self.task.start()
-            else:
-                self.status = {"state": "stopped"}
+        # The port has one reader. Never allow redelivery to undo a newer pause.
+        if cue is None or cue["generation"] <= self.generation:
+            return self.status
+        self.stop()
+        self.generation = cue["generation"]
+        if cue.get("duration_ms"):
+            self.status = {"state": "playing"}
+            claimed = Event()
+            self.task = Thread(target=self.run, args=(cue, claimed), daemon=True)
+            self.task.start()
+            claimed.wait()  # Cancellation must see the owner, even on immediate pause.
+        elif self.status["state"] != "failed":
+            self.status = {"state": "stopped"}
         return self.status
 
     def player(self, cue):
-        from beacon import tracks, solid
         from cuesprocket_scenes import BinaryPlayer, InteractiveScene
 
-        track = tracks.get(cue.get("node")) or solid([20, 100, 120], 0, 500)
+        track = self.tracks.get(cue.get("node"), self.fallback)
         node = dict(track="cue", open_ms=0, on={}, next=None)
         scene = InteractiveScene(
-            "station", dict(v=1, start="cue", nodes={"cue": node}), {"cue": track}
+            f"g{self.generation}",
+            dict(v=1, start="cue", nodes={"cue": node}),
+            {"cue": track},
         )
         return BinaryPlayer(scene, *self.ports)
 
-    def run(self, cue):
-        from cuesprocket_scenes import play
-
+    def run(self, cue, claimed):
         try:
             player = self.player(cue)
-            play(player, cancelled=self.cancel.is_set)
+
+            def acquire():
+                claimed.set()
+                return player, None
+
+            self.group.play(f"g{self.generation}", acquire, interruptible=True)
             self.status = player.health()
         except Exception as error:
             self.status = {"state": "failed", "reason": type(error).__name__}
+        finally:
+            claimed.set()
 
 
 def main():

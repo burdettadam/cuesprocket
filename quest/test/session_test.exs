@@ -25,6 +25,28 @@ defmodule CueSprocket.SessionTest do
     def handle_interaction(_, _, _), do: :ignore
   end
 
+  @tag :tmp_dir
+  test "accepted progress survives repeated restarts and rejected taps", %{tmp_dir: dir} do
+    clock = :atomics.new(1, [])
+    opts = [package: Counter, store_path: Path.join(dir, "model.dets"),
+            clock: fn -> :atomics.get(clock, 1) end]
+    for block <- 0..7 do
+      {:ok, station} = Session.start_link(opts)
+      if block > 0 do
+        assert {:ok, %{count: count}} = Session.progress(station, "first")
+        assert count == block * 5
+      end
+      for step <- 1..5 do
+        :atomics.add(clock, 1, 1000)
+        assert {:ok, _} = Session.tap_tag(station, "first", %{tap: true})
+        assert {:error, _} = Session.tap_tag(station, "first", %{tap: true})
+        assert {:ok, %{count: count}} = Session.progress(station, "first")
+        assert count == block * 5 + step
+      end
+      GenServer.stop(station)
+    end
+  end
+
   setup do
     time = :atomics.new(1, [])
     pid = start_supervised!({Session, package: Counter, clock: fn -> :atomics.get(time, 1) end})
