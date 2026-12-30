@@ -17,13 +17,13 @@ This signal schematic leaves the load circuit to the installation. D9 carries a 
 
 ## Build and memory
 
-Install Arduino CLI, arduino:avr@1.8.6 and Adafruit NeoPixel 1.12.3. Run `sh firmware/build.sh`. This compiles only. With CLI 1.2.2 and the Nano target, the previous revision (8593173) and the refactored receiver had identical sizes.
+Install Arduino CLI, arduino:avr@1.8.6 and Adafruit NeoPixel 1.12.3. Run `sh firmware/build.sh`. This compiles only. With CLI 1.2.2 and the Nano target, the watchdog fix added 16 bytes of flash per strip build and 20 bytes for PWM over ca9ae9e. Static SRAM stayed unchanged. The build enforces flash ceilings of 5,200 and 3,500 bytes and static SRAM ceilings of 256 and 224 bytes respectively.
 
 | Profile | Build flag | Flash / 30,720 B | Static SRAM / 2,048 B | Pixel buffer | Remaining before other runtime use |
 | --- | --- | ---: | ---: | ---: | ---: |
-| 152 RGB | default | 5,072 | 256 | 456 | 1,336 |
-| 96 RGB | -DCUE_PIXELS=96 | 5,066 | 256 | 288 | 1,504 |
-| PWM | -DCUE_POWER | 3,352 | 223 | 0 | 1,825 |
+| 152 RGB | default | 5,088 | 256 | 456 | 1,336 |
+| 96 RGB | -DCUE_PIXELS=96 | 5,082 | 256 | 288 | 1,504 |
+| PWM | -DCUE_POWER | 3,372 | 223 | 0 | 1,825 |
 
 The last column subtracts globals and three bytes per pixel. Stack, allocator overhead and other heap use still consume that space. The compile-time 48-byte parser limit is included in static SRAM. The receiver stages samples in the sink, so there is no second strip buffer. A valid checksum and command are required before application.
 

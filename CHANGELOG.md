@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0-rc.1
+
+Source candidate for graph v1 and wire v2. The wire format is unchanged. Rebuild the receiver firmware to get the watchdog fix.
+
+- Discard partial and pending frames invalidated by watchdog blackout. The host recovers a lost acknowledgement independently per port.
+- Exercise two compiled receivers with the [reference station](docs/station.md) or offline WebAssembly lab. No hardware is opened by default.
+- Compare raw Rust and Python packets, verify adaptive output and run the receiver harness under ARM64 emulation. Track flash and static SRAM budgets for all three AVR builds.
+- Use the optional audio argument to run silent playback directly. See [qualification](docs/qualification.md) for test methods and deferred physical measurements.
+
+This candidate has no published registry packages or new Pi qualification. The Python distribution uses the equivalent PEP 440 version 0.2.0rc1.
+
 ## 0.1.0
 
 First source release. Run the Harbor beacon with synthetic inputs, build an offline quest with Elixir, or use the Python player, Rust drivers and Arduino receivers independently.

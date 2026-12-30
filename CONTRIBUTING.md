@@ -10,6 +10,8 @@ Start with the [local beacon](README.md#try-the-local-station). You can test a c
 
 ## Check your work
 
+See [qualification](docs/qualification.md) for the pinned WebAssembly compiler, virtual station and ARM64 test dependencies.
+
 Run the checks affected by your change from the repository root.
 
 ```sh

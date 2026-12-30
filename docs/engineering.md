@@ -15,13 +15,13 @@ I kept tracks on the host and made each receiver responsible for one pending fra
 | [Rust agent](../agent) | Owns device adapters and scheduling when a deployment needs them. | Linux features and driver dependencies stay optional. |
 | [C++ receiver](../firmware/CueReceiver/Receiver.h) | Decodes directly into sink storage and applies only a validated update. | Each link must identify its layout and acknowledge independently. |
 
-A Python-only [example](../examples/basic-player/run.py) can exercise both outputs. The Elixir demo uses Python without Rust or attached boards. A physical host supplies dispatch and device access. The browser walkthrough replays generated fixtures without running those services.
+A Python-only [example](../examples/basic-player/run.py) can exercise both outputs. The Elixir demo uses Python without Rust or attached boards. A physical host supplies dispatch and device access. The offline lab runs the C++ receiver in WebAssembly. Python generates the input packets. The browser models a host and synthetic deadlines.
 
 ## A failure worth reproducing
 
 An old recovery policy stopped both outputs when one lost a reply. Retrying the missed row might replay a stale effect. I moved recovery into FrameLink, with a separate instance per output. A late acknowledgement cannot release the barrier because the cancel has its own sequence number.
 
-Open [beacon.html](beacon.html) locally and choose **Drop a strip reply**. The [fixture generator](../simulator/trace.py) steps two real links with synthetic replies and a changing row every 66.67 ms.
+Open [beacon.html](beacon.html) locally and press **Step** twice, arm **Lose next ACK** on the strip, then step four more times. The [fixture generator](../simulator/trace.py) builds the receivers and a changing row every 66.67 ms.
 
 | Row | Strip | Power |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ Open [beacon.html](beacon.html) locally and choose **Drop a strip reply**. The [
 | 4 | First sampled row past deadline. Cancel and confirm blackout | Update confirmed |
 | 5 | Resume at current row | Update confirmed |
 
-The 45 ms reply delay is a model input. In the separate [302-second Pi run](field-test.md#shared-recovery-on-the-pi-rc3), the strip resumed at row 3212 after loss at 3210. Both outputs reached 4529. A disconnected cable still requires reopening the transport.
+The lab uses a 44 ms latch delay and observes replies at the next row. In the separate [302-second Pi run](field-test.md#shared-recovery-on-the-pi-rc3), the strip resumed at row 3212 after loss at 3210. Both outputs reached 4529. A disconnected cable still requires reopening the transport.
 
 ## When compression pays
 
@@ -48,7 +48,7 @@ Smooth rows trade CPU for bandwidth. With noise the encoder falls back to raw. T
 
 ## Reproduce on Linux
 
-Run from the checkout with Python 3.9+ and a C++11 compiler.
+Run from the checkout with Python 3.9+, ziglang==0.13.0 and a C++11 compiler.
 
 ~~~sh
 python3 firmware/benchmark.py /tmp/cuesprocket-results --frames 1000

@@ -40,14 +40,21 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/lint"
           . "$RUNNER_TEMP/lint/bin/activate"
-          pip install ruff==0.11.12 clang-format==18.1.8 playwright==1.52.0
+          pip install ruff==0.11.12 clang-format==18.1.8 playwright==1.52.0 ziglang==0.13.0
           ruff check --select E9,F scenes simulator examples firmware
-          clang-format --dry-run --Werror firmware/bench.cpp firmware/check.cpp firmware/CueReceiver/Receiver.h firmware/CueReceiver/CueReceiver.ino
+          clang-format --dry-run --Werror firmware/virtual.cpp firmware/bench.cpp firmware/check.cpp firmware/CueReceiver/Receiver.h firmware/CueReceiver/CueReceiver.ino
+          python simulator/conformance.py
+          python simulator/endurance.py --seconds 30
           python simulator/trace.py --check
           CUE_CHROME=$(command -v google-chrome) python simulator/check_demo.py
           python firmware/benchmark.py "$RUNNER_TEMP/results"
           diff -u docs/compression.svg "$RUNNER_TEMP/results/compression.svg"
           cargo clippy --manifest-path agent/Cargo.toml --all-targets --all-features -- -D warnings
+      - name: Exercise receiver under ARM64 emulation
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-user
+          "$RUNNER_TEMP/lint/bin/python" firmware/check.py --arm64
       - name: Rust agent with hardware features
         if: ${{ !cancelled() }}
         run: cargo test --manifest-path agent/Cargo.toml --all-features
@@ -65,7 +72,7 @@ jobs:
         run: mix test
       - name: Exercise offline simulator routes
         if: ${{ !cancelled() }}
-        run: MIX_INSTALL_DIR="$RUNNER_TEMP/mix-install" elixir simulator/run.exs --check
+        run: MIX_INSTALL_DIR="$RUNNER_TEMP/mix-install" python3 simulator/station.py --check
       - uses: arduino/setup-arduino-cli@v2
         if: ${{ !cancelled() }}
       - uses: actions/cache@v5
@@ -91,6 +98,7 @@ jobs:
       - name: Run hardware-free station and check Rust formatting
         run: |
           cargo fmt --manifest-path agent/Cargo.toml -- --check
+          cargo fmt --manifest-path examples/linux-station/Cargo.toml -- --check
           cargo run --manifest-path examples/linux-station/Cargo.toml --features ble
       - name: Test quest on Elixir 1.14
         run: docker run --rm -v "$PWD/quest:/source:ro" elixir:1.14.5 sh -c 'cp -R /source /tmp/quest && cd /tmp/quest && mix test'
