@@ -143,6 +143,15 @@ defmodule StationPage do
         :error -> nil
       end
       body = Map.merge(status, result) |> Map.put(:window, window)
+      body = if System.get_env("CUE_BUILD") do
+        cue = if conn.path_params["cmd"] == "pause", do: %{}, else: List.first(Map.get(result, :scenes, []))
+        case Renderer.evaluate(["outputs", cue]) do
+          {:ok, json} -> Map.put(body, :outputs, Jason.decode!(json))
+          _ -> Map.put(body, :outputs, %{state: :failed})
+        end
+      else
+        body
+      end
       conn |> put_resp_content_type("application/json") |> send_resp(200, Jason.encode!(body))
     else
       send_resp(conn, 403, "Local demo only")
@@ -218,6 +227,11 @@ if "--check" in System.argv() do
   %{"error" => "stale"} = choose.("rfid", first)
   Process.sleep(260)
   %{"level" => 0, "scenes" => [%{"node" => "tag", "strip" => [96, 52, 12], "power" => 32}]} = choose.("rfid", second)
+  if System.get_env("CUE_BUILD") do
+    Process.sleep(1100)
+    %{"outputs" => %{"state" => "stopped", "strip" => %{"sent" => n}, "power" => %{"sent" => m}}} = post.("status")
+    true = n > 0 and m > 0
+  end
   IO.puts("Station route checks passed")
 else
   {:ok, _} = Bandit.start_link(plug: StationRouter, ip: {127, 0, 0, 1}, port: 4080)

@@ -12,7 +12,7 @@
 <nav><button class="primary" data-cmd="rfid">Scan RFID tag</button><button data-cmd="phone">Tap phone</button><button data-cmd="guest">Try second player</button></nav>
 <output aria-live="polite" id="log"></output></section>
 <footer><small>Local simulator · synthetic scans only</small><nav><button data-cmd="pause">Pause</button><button data-cmd="resume">Resume quest</button></nav></footer></main>
-<script>
+<output id="health"></output><button id="refresh-health" hidden>Refresh health</button><script>
 const el = id => document.getElementById(id);
 const buttons = Array.from(document.querySelectorAll('button'));
 const errors = {early:'Wait a moment, then choose again.',stale:'That prompt expired. Start a new choice.',waiting:'A choice is already open.',renderer_unavailable:'Check Python 3 and the scenes package.',invalid_ticket:'Phone ticket expired or replaced. Reload this local demo to renew it.',occupied:'This station belongs to another player.',paused:'Quest paused. Resume to continue.',show_scene_in_progress:'The last cue is still playing. Try again.'};
@@ -77,10 +77,17 @@ async function send(cmd) {
     el('log').textContent = data.error ? errors[data.error] || 'Input rejected.' :
       data.player ? 'Player ' + data.player + ' · ' + cmd + ' · ' + data.scenes[0].duration_ms + ' ms cue' :
       data.override === 'entertainment' ? 'Paused. Your progress is reserved.' : 'Station ready.';
+    if (data.outputs) {
+      const healthButton = el('refresh-health');
+      healthButton.hidden = false;
+      healthButton.onclick = () => send('status');
+      const h = data.outputs;
+      el('health').textContent = 'Controllers: '+h.state+(h.strip ? ' / strip '+h.strip.sent+' / power '+h.power.sent+' / timeouts '+(h.strip.timeouts+h.power.timeouts) : '');
+    }
     present(data);
   } catch { el('log').textContent = 'Connection failed. Start the local simulator and reload.'; }
   finally { buttons.forEach(b => b.disabled = false); }
 }
-buttons.forEach(b => b.onclick = () => send(b.dataset.cmd));
+buttons.forEach(b => {if (b.dataset.cmd) b.onclick = () => send(b.dataset.cmd);});
 send('status');
 </script></html>

@@ -36,11 +36,42 @@ with sync_playwright() as playwright:
     page.locator("#start").dispatch_event("click")
     page.clock.fast_forward(6010)
     expect(page.locator("#status")).to_have_text("Timed out")
-    page.locator("#loss").dispatch_event("click")
-    page.clock.run_for(5100)
-    expect(page.locator("#trace .ok")).to_have_count(17)
-    expect(page.locator("#trace .loss")).to_have_count(2)
-    expect(page.locator("#loss")).to_be_enabled()
+
+    def click(selector):
+        page.locator(selector).dispatch_event("click")
+
+    def steps(n):
+        for _ in range(n):
+            click("#step")
+
+    assert not errors, errors
+    for name, other in [("striplink", "powerlink"), ("powerlink", "striplink")]:
+        click("#reset")
+        steps(2)
+        click("#" + name + " .drop")
+        steps(3)
+        expect(page.locator("#" + name + " output")).to_contain_text("Blackout 4")
+        steps(1)
+        expect(page.locator("#" + name + " small")).to_contain_text("1 RECOVERED")
+        expect(page.locator("#" + other + " small")).to_contain_text(
+            "5 ACK / 0 TIMEOUT"
+        )
+    click("#reset")
+    page.locator("#powerlink input[type=range]").fill("110")
+    steps(3)
+    expect(page.locator("#powerlink output")).to_contain_text("Timeout")
+    click("#reset")
+    click("#play")
+    page.clock.run_for(510)
+    click("#play")
+    expect(page.locator("#position")).to_contain_text("Row 1 ")
+    page.locator("#striplink input[type=checkbox]").dispatch_event("click")
+    steps(10)
+    expect(page.locator("#striplink output")).to_contain_text("Link stopped")
+    click("#reset")
+    steps(34)
+    expect(page.locator("#step")).to_be_disabled()
+    expect(page.locator("#striplink small")).to_contain_text("32 ACK")
     assert not errors, errors
     print("Offline demo passed in Chromium", browser.version)
     browser.close()

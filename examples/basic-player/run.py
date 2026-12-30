@@ -6,12 +6,6 @@ from contextlib import ExitStack
 from cuesprocket_scenes import BinaryPlayer, InteractiveScene, Track, acknowledgement, play
 
 
-class Silent:
-    def start(self): pass
-    def check(self): pass
-    def stop(self): pass
-
-
 class Preview:
     timeout = write_timeout = .08
 
@@ -47,7 +41,7 @@ def main():
         else:
             ports = Preview(), Preview()
         player = BinaryPlayer(scene, *ports)
-        receipt = play(player, Silent())
+        receipt = play(player)
         assert receipt['node'] is None
         print(player.health())
 

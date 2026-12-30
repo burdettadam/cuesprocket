@@ -658,11 +658,11 @@ class OutputGroup:
                 self._owner = None
 
 
-def play(player, audio, *, poll=lambda: None, cancelled=lambda: False,
+def play(player, audio=None, *, poll=lambda: None, cancelled=lambda: False,
          clock=monotonic_ns, wait=sleep, wait_readable=None):
     """Run continuous or per-node audio and interactive lighting on one clock.
 
-    The host provides a dedicated, prevalidated audio handle. start() launches
+    For sound the host provides a dedicated, prevalidated audio handle. start() launches
     asynchronously, check() raises on playback failure, stop() is idempotent.
     poll() returns one event or None without blocking. Cancellation returns None.
     """
@@ -680,7 +680,7 @@ def play(player, audio, *, poll=lambda: None, cancelled=lambda: False,
             per_node = isinstance(audio, NodeAudio)
             if per_node:
                 audio.select(player._scene.node, player._scene.visit, 0)
-            else:
+            elif audio is not None:
                 audio.start()
             previous = clock()
             epoch = previous + player.profile.audio_lead_ms * 1_000_000
@@ -691,7 +691,8 @@ def play(player, audio, *, poll=lambda: None, cancelled=lambda: False,
             render_at = epoch
             staged = False
             while not cancelled():
-                audio.check()
+                if audio is not None:
+                    audio.check()
                 now = clock()
                 if now < previous:
                     raise ValueError('clock moved backwards')
@@ -762,4 +763,5 @@ def play(player, audio, *, poll=lambda: None, cancelled=lambda: False,
             try:
                 player.stop()
             finally:
-                audio.stop()
+                if audio is not None:
+                    audio.stop()

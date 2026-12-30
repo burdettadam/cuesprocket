@@ -1,4 +1,4 @@
-"""Refresh the fixture in the offline walkthrough from production Python code."""
+"""Refresh the fixture in the offline walkthrough from Python packets and the Nano parser."""
 
 import argparse
 import json
@@ -7,33 +7,61 @@ from beacon import evaluate, tracks
 from cuesprocket_scenes import FrameLink
 
 
-def recovery():
-    strip, power = FrameLink(False), FrameLink(True)
-    events = []
-    for i in range(10):
-        now = i / 15
-        # Accelerated synthetic link exercise. A changing row defeats suppression.
-        row = bytes([20 * i, 80, 160]) * 152 + bytes([20 * i])
-        for name, link in [("Strip", strip), ("Power", power)]:
-            if link.expected:
-                frame = link.expire(now)
-                if frame is None:
-                    continue
-                action = "Blackout confirmed"
-            else:
-                frame = link.prepare(row, now)
-                if frame is None:
-                    continue
-                action = "Update confirmed"
-            if i == 2 and link is strip:
-                action = "Reply lost"
-            else:
-                if not link.accept(link.expected, now + 0.045):
-                    raise RuntimeError("Unexpected sequence")
-            events.append([i, name, action, len(frame)])
-    if strip.resyncs != 1 or power.gate.sent != 10:
-        raise RuntimeError("Recovery trace changed")
-    return events
+def module(width):
+    # Pinned Zig bundles Clang, LLD and freestanding headers. Embed no runtime.
+    from base64 import b64encode
+    from tempfile import TemporaryDirectory
+    import subprocess, sys
+
+    source = Path(__file__).resolve().parents[1] / "firmware" / "virtual.cpp"
+    with TemporaryDirectory() as tmp:
+        out = Path(tmp) / "receiver.wasm"
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "ziglang",
+                "cc",
+                "-target",
+                "wasm32-freestanding",
+                "-nostdlib++",
+                "-Oz",
+                "-ffreestanding",
+                "-nostdlib",
+                "-fno-exceptions",
+                "-fno-rtti",
+                "-Wl,--no-entry",
+                "-Wl,--export=create",
+                "-Wl,--export=ingest",
+                "-Wl,--export=tick",
+                "-Wl,--export=sample",
+                "-Wl,--strip-all",
+                f"-DWIDTH={width}",
+                source,
+                "-o",
+                out,
+            ],
+            check=True,
+        )
+        return b64encode(out.read_bytes()).decode()
+
+
+def lab(tx):
+    from base64 import b64encode
+    from cuesprocket_scenes import packet, BLACKOUT
+
+    width = 1 if tx else len(BLACKOUT) - 1
+
+    def encode(row, i, cancel=False):
+        data = packet(row, tx, seq=i, delay_ms=0 if cancel else delay, cancel=cancel)
+        return b64encode(data).decode()
+
+    delay = FrameLink(tx).prepare(BLACKOUT, 0)[-4]
+    rows = []
+    for i in range(32):
+        row = bytes([(i * 23) % 256, 80, 160]) * 152 + bytes([(i * 21) % 256])
+        rows.append([encode(row, i), encode(BLACKOUT, i, True)])
+    return dict(wasm=module(width), width=width, rows=rows, delay=delay)
 
 
 def fixture():
@@ -46,7 +74,7 @@ def fixture():
     for state in states.values():
         row = tracks[state["node"]].frame_at(0)
         state["bytes"] = [len(FrameLink(tx).prepare(row, 0)) for tx in (False, True)]
-    return dict(states=states, open_ms=250, events=recovery())
+    return dict(states=states, open_ms=250, links=[lab(False), lab(True)])
 
 
 if __name__ == "__main__":

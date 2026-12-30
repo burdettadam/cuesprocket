@@ -5,7 +5,16 @@ use cuesprocket_agent::{
 };
 use serde_json::json;
 fn main() {
-    let scene=Scene::from_payload(&json!({"scene_instance_id":"harbor", "start_at_server_ms":1100,"duration_ms":500,"commands":[{"at_ms":0,"type":"led","effect":"solid"},{"at_ms":500,"type":"led","effect":"off"}]})).unwrap();
+    let payload = json!({
+        "scene_instance_id": "harbor",
+        "start_at_server_ms": 1100,
+        "duration_ms": 500,
+        "commands": [
+            {"at_ms": 0, "type": "led", "effect": "solid"},
+            {"at_ms": 500, "type": "led", "effect": "off"}
+        ]
+    });
+    let scene = Scene::from_payload(&payload).expect("valid example");
     let schedule = queue_commands(&scene, 100.0, 900, 25).unwrap();
     for (seq, cue) in schedule.iter().enumerate() {
         let dark = cue.command.effect.as_deref() == Some("off");
