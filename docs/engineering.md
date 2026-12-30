@@ -30,7 +30,13 @@ Open [beacon.html](beacon.html) locally and press **Step** twice, arm **Lose nex
 | 4 | First sampled row past deadline. Cancel and confirm blackout | Update confirmed |
 | 5 | Resume at current row | Update confirmed |
 
-The lab uses a 44 ms latch delay and observes replies at the next row. In the separate [302-second Pi run](field-test.md#shared-recovery-on-the-pi-rc3), the strip resumed at row 3212 after loss at 3210. Both outputs reached 4529. A disconnected cable still requires reopening the transport.
+The lab uses a 44 ms latch delay and observes replies at the next row. In the separate [302-second Pi run](field-test.md#shared-recovery-on-the-pi-v010-rc3), the strip resumed at row 3212 after loss at 3210. Both outputs reached 4529. A disconnected cable still requires reopening the transport.
+
+## Under load
+
+![Worst station p95 scheduling delay in milliseconds for 1, 2, 4, 8 and 16 stations was 12, 12, 23, 24 and 31](scaling.svg)
+
+I started each group behind a barrier so a slow startup could not spread the work across the trial. At sixteen simulated stations, p95 stayed below half a 66.67 ms frame interval, but p99 reached 60 ms. That leaves little room for additional work. See [methods and limits](qualification.md#scaling-trials) before using these numbers.
 
 ## When compression pays
 

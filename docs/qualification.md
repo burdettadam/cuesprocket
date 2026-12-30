@@ -8,6 +8,9 @@ python3 -m venv .venv
 pip install ziglang==0.13.0 playwright==1.52.0 pyserial==3.5
 sh verify.sh
 python simulator/check_serial.py
+sh examples/check-consumers.sh all
+python simulator/scaling.py --real
+python simulator/endurance.py --real --stations 4 --seconds 60
 python firmware/check.py --sanitize
 python firmware/check.py --arm64
 CUE_CHROME=$(command -v google-chrome) python simulator/check_demo.py
@@ -26,6 +29,26 @@ Set QEMU_AARCH64 to a different emulator path if needed. Regenerate the self-con
 ## Development machine observations
 
 Two simultaneous virtual hours scheduled 54,000 rows per station with no skips. The affected strip recovered once and neither power link timed out. During a six-second CPU contention trial three stations initially skipped two rows in total and one power link timed out. Sending each packet across the Python/C++ boundary in one call replaced hundreds of calls per frame. Two subsequent trials scheduled all 90 positions per station with no power timeouts and p95 scheduler lateness of 17-18 ms. These short trials cannot establish a worst-case bound.
+
+## Scaling trials
+
+One six-second trial per row on Linux x86-64 under WSL, Ryzen 9 9900X, CPython 3.12.3. Each process started its workers behind a barrier with one competing busy thread. The CPU column includes that thread and setup. Each station drove a solid track through two native virtual receivers at 15 Hz. Even-index stations dropped one strip acknowledgement. All scheduled positions ran, with zero power timeouts or exhausted links. The p50, p95 and p99 columns show the largest per-station percentile, rounded up to milliseconds. Recovery measures the interval from sending the affected row to confirming blackout. Cancel measures the final stop through both replies. Both report the slowest observation in milliseconds.
+
+| Stations | Rows | p50 | p95 | p99 | Max | Recovery | Cancel | CPU s | Peak KiB |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 90 | 6 | 12 | 12 | 11.4 | 131.4 | 5.5 | 5.80 | 23424 |
+| 2 | 180 | 6 | 12 | 23 | 22.5 | 136.7 | 22.2 | 5.95 | 23616 |
+| 4 | 360 | 9 | 23 | 44 | 43.9 | 148.7 | 11.7 | 6.39 | 23616 |
+| 8 | 720 | 7 | 24 | 43 | 42.8 | 144.1 | 29.6 | 7.77 | 23424 |
+| 16 | 1440 | 10 | 31 | 60 | 59.5 | 155.5 | 23.7 | 8.76 | 23616 |
+
+In a separate 60-second run four stations scheduled 3,600 rows with zero skips and two injected losses recovered. Worst p95 was 18 ms, p99 was 33 ms and maximum lateness was 39.4 ms. Process peak RSS rose 1,536 KiB to 24,960 KiB. This high-water mark includes initialization and does not establish long-term memory behavior. Two virtual hours scheduled 108,000 rows with zero skips. Virtual time cannot establish real deadlines.
+
+The tag strip encoding loop measured 604,398 raw and 48,845 adaptive frames/s over 5,000 packets. Separate 500-packet tracemalloc runs peaked at 1,620 and 3,552 traced bytes respectively. These are host codec costs. The synchronized tests omit USB, audio and radio. Repeat on the intended hardware before sizing an installation.
+
+## Fault checks
+
+Run python simulator/check_faults.py for stale and repeated commands, partial writes, swapped and silent startup, delayed duplicate replies, controller reset, pair reopening and seeded choice events. A missed reply allows the peer to advance. An OS-level disconnect stops the pair and requires fresh endpoints. The Linux pseudo-terminal check also exercises a kernel hangup. The browser check compares both controllers against a FrameLink trace. The session tests compare accepted progress across eight process lifetimes.
 
 ## Remaining physical acceptance
 

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 245" role="img" aria-labelledby="title desc">
+<title id="title">Scheduling delay under CPU contention</title>
+<desc id="desc">Highest station p95 in milliseconds for six seconds of virtual receiver playback per group, timed on a development PC.</desc>
+<rect width="680" height="245" rx="12" fill="#091520"/>
+<g font-family="system-ui,sans-serif" fill="#eff7ff" font-size="15">
+<text x="22" y="31" font-size="19" font-weight="bold">Scheduling delay ? worst station p95</text>
+<text x="658" y="31" text-anchor="end" fill="#aac3d6">6 s per group</text>
+<g transform="translate(0 55)"><text x="22" y="15">1 station</text><rect x="126" width="168" height="19" rx="4" fill="#54debb"/><text x="304" y="15">12 ms</text></g>
+<g transform="translate(0 89)"><text x="22" y="15">2 stations</text><rect x="126" width="168" height="19" rx="4" fill="#54debb"/><text x="304" y="15">12 ms</text></g>
+<g transform="translate(0 123)"><text x="22" y="15">4 stations</text><rect x="126" width="322" height="19" rx="4" fill="#54debb"/><text x="458" y="15">23 ms</text></g>
+<g transform="translate(0 157)"><text x="22" y="15">8 stations</text><rect x="126" width="336" height="19" rx="4" fill="#54debb"/><text x="472" y="15">24 ms</text></g>
+<g transform="translate(0 191)"><text x="22" y="15">16 stations</text><rect x="126" width="434" height="19" rx="4" fill="#54debb"/><text x="570" y="15">31 ms</text></g>
+</g></svg>

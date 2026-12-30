@@ -5,13 +5,13 @@
 For Elixir, check out the tag next to your application and add {:cuesprocket, path: "../cuesprocket/quest"} to your Mix dependencies.
 
 ~~~sh
-git clone --branch v0.2.0-rc.1 --depth 1 https://github.com/burdettadam/cuesprocket.git
-python -m pip install 'cuesprocket-scenes @ git+https://github.com/burdettadam/cuesprocket.git@v0.2.0-rc.1#subdirectory=scenes'
+git clone --branch v0.2.0-rc.2 --depth 1 https://github.com/burdettadam/cuesprocket.git
+python -m pip install 'cuesprocket-scenes @ git+https://github.com/burdettadam/cuesprocket.git@v0.2.0-rc.2#subdirectory=scenes'
 ~~~
 
 ~~~toml
 [dependencies]
-cuesprocket-agent = { git = "https://github.com/burdettadam/cuesprocket.git", tag = "v0.2.0-rc.1", features = ["audio", "rfid"] }
+cuesprocket-agent = { git = "https://github.com/burdettadam/cuesprocket.git", tag = "v0.2.0-rc.2", features = ["audio", "rfid"] }
 ~~~
 
 ## What happens on a tap

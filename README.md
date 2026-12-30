@@ -8,7 +8,7 @@ CueSprocket turns a tag scan or phone tap into a timed light show. It tracks que
 
 **[Try the interactive demo](https://burdettadam.github.io/cuesprocket/)** — Scan a virtual tag, tap a phone or disconnect a controller. The WebAssembly receivers run in your browser.
 
-[Engineering case study](docs/engineering.md) | [Hardware reference](docs/hardware.md) | [Pi measurements](docs/field-test.md)
+[Engineering case study](docs/engineering.md) | [Hardware reference](docs/hardware.md) | [Pi measurements](docs/field-test.md) | [Test results](docs/qualification.md)
 
 ## Try the local station
 
@@ -24,7 +24,7 @@ Open [the local station](http://127.0.0.1:4080) and press **Start 6-second choic
 
 ![A tag or phone triggers the Elixir station. The host routes scenes to a browser or lighting controllers and can schedule audio and Bluetooth through Rust.](docs/architecture.svg)
 
-I built CueSprocket so I could change a show without reflashing the controllers. The [station](quest) remembers each player's progress. The [scene evaluator](scenes) uses elapsed time to select matching strip and power frames at 15 Hz. The [controllers](firmware) shut off after more than 320 ms without a valid frame.
+I built a tag reader with a Raspberry Pi and two Arduino Nanos. I wanted to change the show without reflashing either board. The [station](quest) remembers each player's progress. The [scene evaluator](scenes) uses elapsed time to select matching strip and power frames at 15 Hz. The [controllers](firmware) shut off after more than 320 ms without a valid frame.
 
 ## Build your own
 

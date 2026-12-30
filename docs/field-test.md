@@ -4,7 +4,7 @@ At 15 frames per second, a host has 66.67 ms to deliver each update. One board d
 
 I put the timeline on the host. It derives both outputs from the same elapsed time, selects the current row after a stall and waits for a matching acknowledgement from each receiver. Repeated values can be suppressed within the refresh window. Cancellation sends an immediate blackout. A receiver that stops hearing valid frames has its own watchdog.
 
-## Wire v2 bench run (rc.1)
+## Wire v2 bench run (v0.1.0-rc.1)
 
 A 64-bit Linux Raspberry Pi host used the same agent source, Python encoder and receiver header as rc.1 with two USB Nano controllers, a PN532 reader and separate Bluetooth adapters for speaker playback and experimental advertising. The host application and installation-specific firmware wrappers are external. The shared receiver and packet encoder are in this repository.
 
@@ -18,7 +18,7 @@ A 64-bit Linux Raspberry Pi host used the same agent source, Python encoder and 
 
 The slowest pair left 13.35 ms in that interval. These figures describe one setup. The reply measures serial handling. It cannot establish when a person saw light, heard sound or received a wearable effect. Long-run jitter and synchronization across hosts remain unmeasured.
 
-## Long run with an external host (rc.2)
+## Long run with an external host (v0.1.0-rc.2)
 
 Two physical controllers ran 4,530 positions in 302 seconds. The test discarded a strip reply at 214 seconds during a short 44.1 kHz Bluetooth audio clip. The strip resumed at 3212 after timing out at 3210. Power kept advancing. Both reached 4529 and acknowledged blackout. The external host owned recovery in rc.2. Audio played only around the injected loss.
 
@@ -28,7 +28,7 @@ One lost receipt used to stop unrelated devices. Replaying missed rows would shi
 
 The independent gating test uses 15 rows with constant RGB and changing power. The strip sends five packets (400 bytes) instead of fifteen (1,200 bytes), excluding startup and shutdown. Power still receives all 15 updates. Savings depend on the content. Run python3 -m unittest discover -s scenes for this synthetic case and the virtual-hour test.
 
-## Shared recovery on the Pi (rc.3)
+## Shared recovery on the Pi (v0.1.0-rc.3)
 
 A second 302-second run used the shared FrameLink implementation on both outputs. With a short speaker clip playing, the test ignored one strip reply at 214 seconds. The strip resumed at row 3212 while the power output advanced three rows. Both finished at row 4529 and confirmed blackout. Neither channel exhausted its retries. A separate server-triggered scene completed two RGB advertising sequences alongside 44.1 kHz speaker playback. These observations confirm controller activity. They do not measure perceived synchronization or wearable response.
 

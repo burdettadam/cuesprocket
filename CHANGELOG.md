@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0-rc.2
+
+- Order reference station interactions and pauses with output delivery. Reject duplicate or superseded commands and share the playback ownership code.
+- Add generated choice and persistence checks, transport faults, browser trace comparison and independent package consumers.
+- Report p50, p95 and p99 scheduler and acknowledgement timing. See [scaling trials](docs/qualification.md#scaling-trials) for measured costs and limits.
+- Graph v1 and wire v2 are unchanged. Python uses 0.2.0rc2. The [live demo](https://burdettadam.github.io/cuesprocket/) is unchanged. Physical acceptance remains pending.
+
 ## 0.2.0-rc.1
 
 Source candidate for graph v1 and wire v2. The wire format is unchanged. Rebuild the receiver firmware to get the watchdog fix.
