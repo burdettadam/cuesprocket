@@ -41,7 +41,8 @@ def frame(i):
         energy = strength / 100
         power = max(power, energy * exp(-age / 5))
         for j, pixel in enumerate(pixels):
-            distance = abs(j - 1.51 * position)
+            distance = abs(j - 1.52 * position)
+            distance = min(distance, 152 - distance)
             ring = exp(-(((distance - age * 5) / 7) ** 2) - age / 15)
             glow = exp(-distance / 34 - age / 5)
             for k in range(3):

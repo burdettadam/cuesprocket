@@ -19,7 +19,7 @@ A Python-only [example](../examples/basic-player/run.py) can exercise both outpu
 
 ## Harbor Lights
 
-[The scene](../simulator/harbor.py) generates 240 rows and a final blackout. The Python player samples a Track and encodes two packets per row. The browser runs each packet through its own compiled receiver and checks the acknowledgement before caching output values. The audio clock selects the row, including after a seek. The waveform shows peaks from the same mono buffer that plays the firework effects. The packet flow animation illustrates routing. It does not measure hardware latency.
+[The scene](../simulator/harbor.py) generates 240 rows and a final blackout. The Python player samples a Track and encodes two packets per row. The browser runs each packet through its own compiled receiver and checks the acknowledgement before caching output values. The player starts on a monotonic clock and switches to Web Audio at the current offset. If audio is blocked or stalls, the visual timeline continues. Nano A drives 152 pixels around a closed ring. Nano B controls the inductive transmitter via PWM, so the five passive LEDs share one brightness. A separate simulated BLE transmitter sends each burst color to a wristband. No Bluetooth APIs or actual radios are used. The waveform shows peaks from the same mono buffer that plays the firework effects. The packet flow animation illustrates routing. It does not measure hardware latency.
 
 ## A failure worth reproducing
 

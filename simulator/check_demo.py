@@ -29,6 +29,55 @@ def recovery_trace(power, lost):
         yield op, f"{confirmed} ACK / {link.misses} TIMEOUT / {link.resyncs} RECOVERED"
 
 
+def check_touch(browser, url, mode):
+    """Audio must never gate the visual timeline, including on the first tap."""
+    mobile = browser.new_page(
+        offline=True,
+        has_touch=True,
+        is_mobile=True,
+        viewport={"width": 375, "height": 740},
+    )
+    errors = []
+    mobile.on("pageerror", lambda error: errors.append(str(error)))
+    if mode == "pending":
+        mobile.add_init_script(
+            "Object.defineProperty(AudioContext.prototype,'state',{get:()=> 'suspended'});AudioContext.prototype.resume=()=>new Promise(()=>{})"
+        )
+    elif mode == "blocked":
+        mobile.add_init_script(
+            "window.AudioContext = window.webkitAudioContext = undefined"
+        )
+    elif mode == "frozen":
+        mobile.add_init_script(
+            "Object.defineProperty(AudioContext.prototype,'currentTime',{get:()=>0})"
+        )
+    mobile.goto(url)
+    play = mobile.locator("#launch")
+    play.tap()
+    expect(play).to_contain_text("Pause")
+    mobile.wait_for_function(
+        "document.querySelector('#seek').valueAsNumber > .85", timeout=5000
+    )
+    if mode != "normal":
+        expect(mobile.locator("#notice")).to_contain_text("silently")
+    play.tap()
+    expect(play).to_contain_text("Play")
+    mobile.locator("#seek").fill("15.6")
+    play.tap()
+    expect(play).to_contain_text("Replay", timeout=5000)
+    expect(mobile.locator("#radioData")).to_have_text("Lights off")
+    expect(mobile.locator("#powerData")).to_contain_text("0%")
+    expect(mobile.locator("#rgbData")).to_contain_text("ACK 240")
+    play.tap()
+    mobile.wait_for_function(
+        "document.querySelector('#seek').valueAsNumber < 2", timeout=3000
+    )
+    assert mobile.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert not errors, errors
+    mobile.close()
+    print("Touch playback passed", mode)
+
+
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(executable_path=os.getenv("CUE_CHROME"))
     page = browser.new_page(offline=True, viewport={"width": 360, "height": 780})
@@ -61,12 +110,14 @@ with sync_playwright() as playwright:
     expect(launch).to_contain_text("Play")
     peaks = page.evaluate("window.impactPeaks")
     assert len(peaks) == 17 and all(peak > before for _, peak, before in peaks), peaks
-    from harbor import frame
+    from harbor import frame, BURSTS
     from cuesprocket_scenes import packet
 
     for index, _, _ in peaks:
         seek.fill(str((index * 100 // 15 + 1) / 100))
         expect(page.locator("#rgbData")).to_contain_text(f"ACK {index}")
+        color = next(color for start, _, color, _ in BURSTS if start == index)
+        expect(page.locator("#radioData")).to_have_text("RGB #" + color.upper())
         duty = packet(frame(index), True)[1] * 2
         expect(page.locator("#powerData")).to_have_text(
             f"{round(100 * duty / 255)}% · ACK {index}"
@@ -81,6 +132,14 @@ with sync_playwright() as playwright:
     expect(seek).to_have_value("0")
     page.locator("#sound").click()
     assert not errors, errors
+    page.set_viewport_size({"width": 1100, "height": 850})
+    launch.click()
+    page.wait_for_function(
+        "document.querySelector('#seek').valueAsNumber > .15", timeout=5000
+    )
+    launch.click()
+    expect(launch).to_contain_text("Play")
+    page.set_viewport_size({"width": 360, "height": 780})
     page.locator("#lab > summary").click()
     expect(page.locator("#strip i")).to_have_count(152)
     page.clock.install()
@@ -144,4 +203,6 @@ with sync_playwright() as playwright:
     expect(page.locator("#striplink small")).to_contain_text("32 ACK")
     assert not errors, errors
     print("Offline demo passed in Chromium", browser.version)
+    for mode in ("normal", "pending", "blocked", "frozen"):
+        check_touch(browser, page.url, mode)
     browser.close()
