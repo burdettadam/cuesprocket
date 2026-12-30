@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="304" viewBox="0 0 800 304" role="img" aria-labelledby="title">
+  <title id="title">Tags and phones trigger the quest station. The host routes scenes to a preview or lighting controllers and optionally schedules audio and Bluetooth.</title>
+  <rect width="800" height="304" rx="16" fill="#101b2a"/>
+  <path d="M200 54H310 M490 54H600 M690 88V119H202V149 M598 119V149 M202 211V244 M598 211V244" stroke="#93adc5" stroke-width="3" fill="none"/>
+  <path d="M310 54l-11 -7v14z M600 54l-11 -7v14z M202 149l-7 -11h14z M598 149l-7 -11h14z M202 244l-7 -11h14z M598 244l-7 -11h14z" fill="#93adc5"/>
+  <g font-family="DejaVu Sans, sans-serif" font-size="20" text-anchor="middle" fill="#f6f9ff">
+    <rect x="20" y="23" width="180" height="62" rx="10" fill="#704112"/>
+    <text x="110" y="61">Tag or phone</text>
+    <rect x="310" y="23" width="180" height="62" rx="10" fill="#243851"/>
+    <text x="400" y="61">Elixir station</text>
+    <rect x="600" y="23" width="180" height="62" rx="10" fill="#243851"/>
+    <text x="690" y="61">Host</text>
+    <rect x="20" y="149" width="364" height="62" rx="10" fill="#243851"/>
+    <text x="202" y="187">Python scene evaluator</text>
+    <rect x="416" y="149" width="364" height="62" rx="10" fill="#243851"/>
+    <text x="598" y="187">Optional Rust scheduler</text>
+    <rect x="20" y="244" width="364" height="38" rx="10" fill="#104b4b"/>
+    <text x="202" y="270">Preview or lighting controllers</text>
+    <rect x="416" y="244" width="364" height="38" rx="10" fill="#104b4b"/>
+    <text x="598" y="270">Audio or Bluetooth</text>
+  </g>
+</svg>
