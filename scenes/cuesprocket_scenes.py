@@ -310,11 +310,15 @@ class Timing:
         self.bins[min(100, (ns + 999999) // 1000000)] += 1
 
     def report(self):
-        left = (self.count * 95 + 99) // 100
-        for bucket, count in enumerate(self.bins):
-            left -= count
-            if left <= 0:
-                return dict(samples=self.count, max_ns=self.maximum, p95_ms=bucket)
+        result = dict(samples=self.count, max_ns=self.maximum)
+        for percentile in (50, 95, 99):
+            left = (self.count * percentile + 99) // 100
+            for bucket, count in enumerate(self.bins):
+                left -= count
+                if left <= 0:
+                    result[f'p{percentile}_ms'] = bucket
+                    break
+        return result
 
 
 class FrameLink:

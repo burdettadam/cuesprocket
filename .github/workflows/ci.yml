@@ -25,14 +25,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           python3 -m unittest discover -s scenes
-          python3 -m venv "$RUNNER_TEMP/consumer"
-          py="$RUNNER_TEMP/consumer/bin/python"
-          "$py" -m pip wheel --no-deps -w "$RUNNER_TEMP/wheels" ./scenes
-          "$py" -m pip install --no-deps "$RUNNER_TEMP"/wheels/*.whl
-          "$py" -I examples/basic-player/run.py
-          "$py" -I examples/interactive-player/run.py
-          cd "$RUNNER_TEMP"
-          "$py" -I -c 'from cuesprocket_scenes import InteractiveScene, Track, packet, BLACKOUT; assert len(packet(BLACKOUT, False)) == 77 and len(packet(BLACKOUT, False, cancel=True)) == 464 and len(packet(BLACKOUT, True)) == 9'
+          sh examples/check-consumers.sh python
       - name: Exercise both firmware receivers on host
         if: ${{ !cancelled() }}
         run: python3 firmware/check.py --sanitize
@@ -43,6 +36,7 @@ jobs:
           pip install ruff==0.11.12 clang-format==18.1.8 playwright==1.52.0 ziglang==0.13.0 pyserial==3.5
           ruff check --select E9,F scenes simulator examples firmware
           clang-format --dry-run --Werror firmware/virtual.cpp firmware/bench.cpp firmware/check.cpp firmware/CueReceiver/Receiver.h firmware/CueReceiver/CueReceiver.ino
+          python simulator/check_faults.py
           python simulator/conformance.py
           python simulator/endurance.py --seconds 30
           python simulator/trace.py --check
@@ -77,6 +71,7 @@ jobs:
           . "$RUNNER_TEMP/lint/bin/activate"
           python simulator/station.py --check
           python simulator/check_serial.py
+          sh examples/check-consumers.sh elixir
       - uses: arduino/setup-arduino-cli@v2
         if: ${{ !cancelled() }}
       - uses: actions/cache@v5
@@ -96,11 +91,13 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: |
+          sh examples/check-consumers.sh arduino
           sh firmware/build.sh | tee "$RUNNER_TEMP/nano.log"
           echo '### Nano flash and static RAM' >> "$GITHUB_STEP_SUMMARY"
           grep -E '^(Nano |Sketch uses|Global variables)' "$RUNNER_TEMP/nano.log" | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
       - name: Run hardware-free station and check Rust formatting
         run: |
+          sh examples/check-consumers.sh rust
           cargo fmt --manifest-path agent/Cargo.toml -- --check
           cargo fmt --manifest-path examples/linux-station/Cargo.toml -- --check
           cargo run --manifest-path examples/linux-station/Cargo.toml --features ble

@@ -21,6 +21,7 @@ PYTHONPATH=scenes python3 examples/basic-player/run.py
 PYTHONPATH=scenes python3 examples/interactive-player/run.py
 cargo run --manifest-path examples/linux-station/Cargo.toml --features ble
 python3 firmware/check.py
+python3 simulator/check_faults.py
 python3 simulator/conformance.py
 python3 simulator/endurance.py --seconds 30
 python3 simulator/trace.py --check
