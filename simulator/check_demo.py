@@ -52,6 +52,15 @@ def check_touch(browser, url, mode):
             "Object.defineProperty(AudioContext.prototype,'currentTime',{get:()=>0})"
         )
     mobile.goto(url)
+    expect(mobile.locator("#transmitters > *")).to_have_count(2)
+    expect(mobile.locator("#links > *")).to_have_count(2)
+    for tx, target, text in [
+        ("#coilTx", "#field", "Field off"),
+        ("#bleTx", "#broadcast", "TX off"),
+    ]:
+        mobile.locator(tx).tap()
+        expect(mobile.locator(target)).to_have_text(text)
+        mobile.locator(tx).tap()
     play = mobile.locator("#launch")
     play.tap()
     expect(play).to_contain_text("Pause")
@@ -122,6 +131,18 @@ with sync_playwright() as playwright:
         expect(page.locator("#powerData")).to_have_text(
             f"{round(100 * duty / 255)}% · ACK {index}"
         )
+        expect(page.locator("#broadcast")).to_have_text("RGB #" + color.upper())
+        expect(page.locator("#field")).to_have_text(f"{round(100 * duty / 255)}% duty")
+    page.locator("#coilTx").click()
+    expect(page.locator("#field")).to_have_text("Field off")
+    expect(page.locator("#broadcast")).to_have_text("RGB #" + color.upper())
+    page.locator("#coilTx").click()
+    page.locator("#bleTx").click()
+    expect(page.locator("#broadcast")).to_have_text("TX off")
+    expect(page.locator("#field")).to_have_text(f"{round(100 * duty / 255)}% duty")
+    expect(page.locator("#rgbData")).to_contain_text(f"ACK {index}")
+    page.locator("#bleTx").click()
+    expect(page.locator("#broadcast")).to_have_text("RGB #" + color.upper())
     page.locator("#sound").click()
     expect(page.locator("#level")).to_have_text("Muted")
     seek.fill("15.7")

@@ -17,23 +17,43 @@ select{font:inherit;background:#183044;color:white;border:1px solid #53768e;bord
 
 #sky{aspect-ratio:2.05}#headline h1{font-size:clamp(24px,3.7vw,36px)}#headline{top:4%;left:3%}#notice:not(:empty){color:#ffdb99;margin-top:10px;font-size:14px}#transport{flex-wrap:wrap}#transport button{min-height:44px;touch-action:manipulation}.wire{pointer-events:none}
 @media(max-width:660px){#sky{aspect-ratio:.84}#headline{position:static;order:-1;padding:10px 14px}.view{display:flex;flex-direction:column}#headline h1{font-size:24px}#headline small{font-size:10px}#transport{gap:5px}#transport button{font-size:13px;padding:8px 10px}#launch{min-width:0}}
+
+#transmitters{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 4% 0}
+#transmitters button{min-width:0;position:relative;border:1px solid #41536d;border-radius:10px;background:#101e34;text-align:left;padding:10px 12px;color:#f0f5ff;font:600 14px system-ui;touch-action:manipulation}
+#transmitters button[aria-pressed=true]{border-color:var(--tint)}
+#transmitters button:after{content:'OFF';color:#aabbd1;font:700 11px monospace;position:absolute;right:10px;top:13px}
+#transmitters button[aria-pressed=true]:after{content:'ON';color:var(--tint)}
+#transmitters span{display:block;color:var(--tint);font:600 13px/1.6 monospace;margin-top:3px}
+#transmitters small{display:block;font:13px/1.4 system-ui;color:#becfe6}
+#transmitters button:hover{background:#1a304a}
+#transmitters button[aria-pressed=false] span{color:#acbbce}
+#code a{color:#79edd2;text-decoration:underline;text-underline-offset:3px}
+@media(max-width:540px){#transmitters{margin:6px 10px 0;gap:5px}#transmitters button{font-size:12px;padding:8px}#transmitters button:after{font-size:10px;right:6px;top:11px}#transmitters small,#transmitters span{font-size:11px}}
 </style>
 <main>
 <nav id="mast"><div><b aria-hidden="true">&#9646;&#9637;&#9646;</b>CueSprocket</div><a href="https://github.com/burdettadam/cuesprocket">View source &#8599;</a></nav>
 <div id="stage">
  <div class="view"><canvas id="sky" aria-label="Harbor fireworks inside a 152-pixel LED ring, a transmitter coil powering five wireless LEDs and a Bluetooth transmitter sending colors to a wristband"></canvas>
  <div id="headline"><small>SCENE 01 &nbsp; / &nbsp; 152 LEDs</small><h1>Harbor Lights</h1></div></div>
+ <div id="transmitters" role="group" aria-label="Toggle simulated transmitters">
+ <button id="coilTx" aria-label="Wireless power transmitter" aria-pressed="true" style="--tint:#ffd394">Coil power<small>Coil &rarr; 5 passive LEDs</small><span id="field"></span></button>
+ <button id="bleTx" aria-label="Bluetooth transmitter" aria-pressed="true" style="--tint:#97ceff">Bluetooth<small>RGB cue &rarr; wristband</small><span id="broadcast"></span></button>
+ </div>
  <div id="deck">
  <div class="row"><span class="caption" id="cue">FIREWORKS · AUDIO</span><span class="stamp" id="clock">0.00 / 16.00 s</span></div>
  <div id="scope"><canvas id="wave" aria-hidden="true"></canvas><input id="seek" type="range" min="0" max="16" step="0.01" value="0" aria-label="Seek through the scene in seconds"></div>
  <div id="transport"><button class="primary" id="launch">▶ Play scene</button><button id="rewind">Restart</button><button id="sound" aria-pressed="false">Mute</button></div>
  <div id="notice" role="status"></div></div>
 </div>
-<div id="route"><h2>Follow the signal</h2><p>Each spike is a firework. Drag across the waveform to see the ring pattern, wireless LEDs and Bluetooth color.</p>
+<div id="route"><h2>Follow the signal</h2><p>Pause on a spike and switch either transmitter off. The coil supplies power to all five LEDs together. Bluetooth broadcasts a color that the wristband displays and fades. The ring keeps its own pattern.</p>
 <div id="circuit"><div class="node"><em>HOST</em><strong>Scene clock</strong><span>15 frames / s</span><em id="frameNo"></em></div>
 <div class="wire"><svg viewBox="0 0 100 400" preserveAspectRatio="none" aria-hidden="true"><path d="M0 200 H22 Q40 200 40 182 V68 Q40 50 58 50 H100" stroke="#ffa976"/><circle fill="#ffa976" r="3.4"/><path d="M0 200 H22 Q40 200 40 182 V168 Q40 150 58 150 H100" stroke="#68ffe3"/><circle fill="#68ffe3" r="3.4"/><path d="M0 200 H22 Q40 200 40 218 V232 Q40 250 58 250 H100" stroke="#ffd394"/><circle fill="#ffd394" r="3.4"/><path d="M0 200 H22 Q40 200 40 218 V332 Q40 350 58 350 H100" stroke="#97ceff"/><circle fill="#97ceff" r="3.4"/></svg></div>
 <div id="dest"><div class="node" style="--accent:#ffa976"><strong>Speaker</strong><span>Web Audio · mono</span><em id="level"></em></div><div class="node"><strong>Nano A → LED ring</strong><span>USB serial · D6</span><em id="rgbData"></em></div><div class="node" style="--accent:#bbe1ff"><strong>Nano B → Coil TX</strong><span>D9 PWM → Wireless LEDs</span><em id="powerData"></em></div><div class="node"><strong>Bluetooth TX → RX</strong><span>BLE broadcast · Wristband</span><em id="radioData"></em></div></div></div>
-<p>The Nanos decode real packets in WebAssembly. The coil powers five wireless LEDs. Bluetooth sends color cues to a simulated wristband. No radio hardware is used.</p></div>
+<p>ACK means a simulated Nano accepted a frame. The wristband sends no reply. Both wireless paths are illustrations. Your device sends no radio signals for this demo.</p>
+<section id="code"><h2>What runs here?</h2>
+<p><strong>Before playback</strong> &middot; Python turns the <a href="https://github.com/burdettadam/cuesprocket/blob/main/simulator/harbor.py">Harbor Lights scene</a> into packets. When the page loads, two WebAssembly instances run the <a href="https://github.com/burdettadam/cuesprocket/blob/main/firmware/CueReceiver/Receiver.h">Nano C++ receiver</a> on those bytes and check each frame number.</p>
+<p><strong>During playback</strong> &middot; JavaScript draws the decoded ring pixels and coil brightness, plays the firework sounds and models the wristband from the scene colors.</p>
+<p><strong>On hardware</strong> &middot; The <a href="https://github.com/burdettadam/cuesprocket/blob/main/quest/lib/cue_sprocket/session.ex">Elixir session</a> decides which inputs trigger effects and tracks progress. The <a href="https://github.com/burdettadam/cuesprocket/blob/main/agent/src/ble_linux.rs">Rust Bluetooth driver</a> talks to a Linux radio. Both run outside this page.</p></section></div>
 <details id="lab"><summary>Explore tag choices and receiver faults</summary>
 
 <header><h2>Harbor beacon</h2>
@@ -297,6 +317,10 @@ el('reset').click();
    const size=Math.min(1.1,w/(compact?395:775)),spacing=compact?height*.12:h*.22;
    const top=base-spacing*.46,low=base+spacing*.46;
    const signal=(x,level,color)=>{
+     if(level<=0)return;
+     // Arrows show direction only. The receiver reads the same scene time.
+     const y=low-spacing*(.32+.31*((time*1.8)%1));
+     c.fillStyle=color;c.beginPath();c.moveTo(x,y-5);c.lineTo(x-5,y+3);c.lineTo(x+5,y+3);c.fill();
      for(let k=0;k<3;k++){
        const phase=(time*1.8+k/3)%1;
        c.globalAlpha=.14+level*(1-phase)*.85;
@@ -304,7 +328,7 @@ el('reset').click();
      }c.globalAlpha=1;
    };
    // The coil is driven by Nano B's actual PWM value. All passive LEDs share it.
-   label(left,top-21*size,'Wireless LEDs');
+   label(left,top-21*size,'5 passive LEDs');
    for(let j=-2;j<=2;j++){
      const x=left+j*22*size,y=top+Math.abs(j)*3*size;
      glow(x,y,25*size,'#ffad42',power);dot(x,y,6*size,'#423c38');
@@ -318,9 +342,12 @@ el('reset').click();
    label(left,low+29*size,'Coil TX  '+Math.round(power*100)+'%','#ffd394');
    // A separate simulated BLE broadcast carries the burst color to a wearable.
    const event=bursts.filter(b=>b[0]<=time*fps).pop();
-   const intensity=clamp(1-(time-event[0]/fps)/.85),color='#'+event[2];
+   const intensity=Number(enabled('bleTx'))*clamp(1-(time-event[0]/fps)/.85),color='#'+event[2];
    const on=intensity>0;
-   label(right,top-21*size,'Bluetooth RX');
+   el('field').textContent=enabled('coilTx')?Math.round(power*100)+'% duty':'Field off';
+   el('broadcast').textContent=!enabled('bleTx')?'TX off':on?'RGB '+color.toUpperCase():'Idle';
+   el('bleTx').style.setProperty('--tint',on?color:'#97ceff');
+   label(right,top-21*size,'Wristband RX');
    rect(right-37*size,top-7*size,74*size,14*size,'#425271');
    dot(right,top,18*size,'#728cae');dot(right,top,16*size,'#10182c');
    glow(right,top,29*size,color,intensity);
@@ -328,13 +355,13 @@ el('reset').click();
      const a=j*tau/8;c.globalAlpha=.24+.76*intensity;
      dot(right+11*size*Math.cos(a),top+11*size*Math.sin(a),2.6*size,on?color:'#6080ac');
    }c.globalAlpha=1;
-   signal(right,intensity,'#73caff');
+   signal(right,intensity,color);
    dot(right,low,16*size,'#2366c5');
    c.save();c.translate(right,low);c.scale(size,size);c.beginPath();
    for(const [x,y] of [[-6,-6],[5,5],[0,10],[0,-10],[5,-5],[-6,6]])c.lineTo(x,y);
    c.strokeStyle='#dcefff';c.lineWidth=1.9;c.stroke();c.restore();
    label(right,low+33*size,'Bluetooth TX','#97ceff');
-   el('radioData').textContent=on?'RGB '+color.toUpperCase():'Lights off';
+   el('radioData').textContent=!enabled('bleTx')?'TX off':on?'RGB '+color.toUpperCase():'Lights off';
    el('radioData').style.color=on?color:'#97ceff';
  }
 
@@ -343,10 +370,15 @@ const paths=[...document.querySelectorAll('.wire path')],dots=[...document.query
  samples.forEach((s,i)=>{const k=Math.floor(i*bins.length/samples.length);bins[k]=Math.max(bins[k],Math.abs(s))});
  const seek=el('seek'),launch=el('launch');seek.max=duration;
  let audio,buffer,gain,source,origin,raf,pos=0,muted=false;
+ const enabled=id=>el(id).getAttribute('aria-pressed')==='true';
+ for(const id of ['coilTx','bleTx']) el(id).onclick=()=>{
+   el(id).setAttribute('aria-pressed',String(!enabled(id)));
+   draw(pos);
+ };
  function draw(t){
    pos=Math.min(duration,Math.max(0,t));seek.value=pos;
    const index=Math.floor(pos*fps),[strip,pwm]=rows[index],power=pwm.values[0];
-   harbor(pos===0 && !running ? .32 : pos,strip.values,power/255);
+   harbor(pos===0 && !running ? .32 : pos,strip.values,enabled('coilTx')?power/255:0);
    const [c,w,h]=fit('wave'),cursor=w*pos/duration;
    c.clearRect(0,0,w,h);
    for(let x=0;x<w;x+=3){
@@ -364,11 +396,11 @@ const paths=[...document.querySelectorAll('.wire path')],dots=[...document.query
    el('frameNo').textContent='Row '+index;
    el('level').textContent=muted?'Muted':running&&!source?'Silent':'Peak '+Math.round(100*(bins[Math.floor(pos*bins.length/duration)]||0))+'%';
    el('rgbData').textContent=strip.size+' B · ACK '+index;
-   el('powerData').textContent=Math.round(power/255*100)+'% · ACK '+index;
+   el('powerData').textContent=(enabled('coilTx')?Math.round(power/255*100)+'%':'TX off')+' · ACK '+index;
    paths.forEach((p,k)=>{
      const at=p.getPointAtLength(p.getTotalLength()*((pos*1.5+k*.24)%1));
      dots[k].setAttribute('cx',at.x);dots[k].setAttribute('cy',at.y);
-     dots[k].style.opacity=pos===duration?0:1;
+     dots[k].style.opacity=pos===duration || (k===3 && !enabled('bleTx')) ? 0 : 1;
    });
  }
  let running=false,wall=0,epoch=0,lastAudio=0,lastAdvance=0,resume=false;
