@@ -17,7 +17,8 @@ serialport = { version = "4", default-features = false, optional = true }
 rfid = ["dep:serialport", "dep:sha2"]
 default = []
 audio = ["dep:serde"]
-ble = ["dep:libc", "dep:serde", "dep:sha2"]
+radio = ["dep:libc"]
+ble = ["radio", "dep:serde", "dep:sha2"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { version = "0.2", optional = true }

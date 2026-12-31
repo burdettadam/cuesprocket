@@ -50,6 +50,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-user
           "$RUNNER_TEMP/lint/bin/python" firmware/check.py --arm64
+      - name: Check standalone radio without device catalogs
+        run: cargo test --manifest-path agent/Cargo.toml --features radio --all-targets
       - name: Rust agent with hardware features
         if: ${{ !cancelled() }}
         run: cargo test --manifest-path agent/Cargo.toml --all-features

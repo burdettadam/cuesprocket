@@ -1,9 +1,9 @@
 //! Offline scene scheduling and device contracts. Optional drivers are feature-gated.
 #[cfg(feature = "audio")]
 pub mod audio;
-#[cfg(feature = "ble")]
+#[cfg(feature = "radio")]
 pub mod ble;
-#[cfg(all(feature = "ble", target_os = "linux"))]
+#[cfg(all(feature = "radio", target_os = "linux"))]
 pub mod ble_linux;
 #[cfg(all(feature = "ble", target_os = "linux"))]
 pub mod catalog;
