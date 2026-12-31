@@ -79,6 +79,7 @@ const channels = fixture.links.map((link,index) => {
   const panel = document.createElement('article');
   panel.innerHTML = '<div class="row"><h3>'+label+'</h3><button class="drop">Lose next ACK</button></div>' +
     '<label><input type="checkbox"> Disconnect '+label.toLowerCase()+'</label>' +
+    '<label>On failure <select class="policy"><option value="isolate">Isolate</option><option value="reconnect">Reconnect</option><option value="abort">Stop both</option></select></label>' +
     '<label>Extra reply latency <span>0</span> ms<input type="range" min="0" max="150" step="5" value="0"></label>' +
     '<div class="sample"></div><output>Ready</output><small></small>';
   panel.id = id;
@@ -127,6 +128,12 @@ const channels = fixture.links.map((link,index) => {
       }
     }
     device.tick(ptr,now);
+    if (halted && find('.policy').value==='reconnect' && !unplug.checked && i<count) {
+      device=new WebAssembly.Instance(module).exports;
+      ptr=device.create();
+      halted=false; retries=0; cancel=true;
+      status='Reopened / verifying blackout / ';
+    }
     if (halted) status+='Link stopped. Reset to reopen.';
     else if (!pending && i<count) {
       const packet=decode(link.rows[i][Number(cancel)]);
@@ -149,18 +156,33 @@ const channels = fixture.links.map((link,index) => {
     find('small').textContent=confirmed+' ACK / '+missed+' TIMEOUT / '+resets+' RECOVERED / '+saved+'% SAVED';
     el('history').textContent=now+' ms   '+label+'   '+status+'\n'+el('history').textContent;
   }
-  return {reset,advance};
+  function abort() {
+    halted=true; pending=null;
+    if (!unplug.checked) {
+      for (const b of decode(link.rows[0][1])) device.ingest(ptr,b,Math.round(row*1000/15));
+      device.tick(ptr,Math.round(row*1000/15));
+      find('.sample').style.background='black';
+    }
+    find('output').textContent=unplug.checked?'Stopped / unconfirmed':'Stopped / blackout requested';
+  }
+  return {reset,advance,abort,failed:()=>halted && find('.policy').value==='abort'};
 });
 function pause(){ clearTimeout(timer);timer=null;el('play').textContent='Play'; }
 function step(){
   for (const link of channels) link.advance(row);
+  if (channels.some(link=>link.failed())) {
+    pause();
+    for (const link of channels) link.abort();
+    el('step').disabled=el('play').disabled=true;
+    return;
+  }
   el('position').textContent='Row '+row+' / '+Math.round(row*1000/15)+' ms';
   if (++row===count+2) {
     pause(); el('step').disabled=el('play').disabled=true;
     el('position').textContent='Trace complete. Reset to run again.';
   }
 }
-function playLab(){step();if(row<count+2) timer=setTimeout(playLab,Number(el('speed').value));}
+function playLab(){step();if(!el("play").disabled && row<count+2) timer=setTimeout(playLab,Number(el('speed').value));}
 el('play').onclick=()=>{if(timer) pause();else {el('play').textContent='Pause';playLab();}};
 el('step').onclick=()=>{pause();step();};
 el('reset').onclick=()=>{

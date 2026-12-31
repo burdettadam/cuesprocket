@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0-rc.3
+
+- Select isolate, abort, reconnect or supervisor restart on receiver failure. Graph v1 and wire v2 remain unchanged.
+- Report per-link health during playback and signal effect cancellation before serial retries.
+- Add a Linux USB advertising stop example and receiver policy controls in the offline lab.
+- Run python3 simulator/diagnose.py --help for generated timing signals, calibration, virtual soak tests and an explicit live blackout probe.
+
 ## 0.2.0-rc.2
 
 - Order reference station interactions and pauses with output delivery. Reject duplicate or superseded commands and share the playback ownership code.

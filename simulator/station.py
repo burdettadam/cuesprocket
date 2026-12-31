@@ -24,7 +24,9 @@ class Station:
         self.group = OutputGroup()
         self.generation = 0
         self.status = {"state": "ready"}
+        self.active = None
         self.ports = []
+        self.reopen = None
         if os.getenv("CUE_PORTS"):
             import serial
             import json
@@ -32,13 +34,20 @@ class Station:
             paths = json.loads(os.environ["CUE_PORTS"])
             if len(paths) != 2 or os.path.samefile(*paths):
                 raise ValueError("need distinct ports")
-            for path in paths:
-                self.ports.append(
-                    stack.enter_context(
-                        serial.Serial(path, 115200, timeout=0.08, write_timeout=0.08)
-                    )
-                )
-            sleep(2.5)
+            def open_pair():
+                from contextlib import ExitStack
+                with ExitStack() as opening:
+                    fresh = [opening.enter_context(serial.Serial(
+                        path, 115200, timeout=0.08, write_timeout=0.08
+                    )) for path in paths]
+                    sleep(2.5)
+                    self.ports = fresh
+                    opening.pop_all()
+                return fresh
+
+            self.reopen = open_pair
+            open_pair()
+            stack.callback(self.close_pair)
         else:
             for width in (456, 1):
                 port = VirtualPort(load(os.environ["CUE_BUILD"], width), width)
@@ -47,6 +56,10 @@ class Station:
         stack.callback(self.stop)
         # Verify order and protocol with a paired blackout before reporting ready.
         self.player({}).stop()
+
+    def close_pair(self):
+        for port in self.ports:
+            port.close()
 
     def stop(self):
         if self.task:
@@ -57,6 +70,12 @@ class Station:
     def dispatch(self, cue):
         # The port has one reader. Never allow redelivery to undo a newer pause.
         if cue is None or cue["generation"] <= self.generation:
+            active = self.active
+            if active is not None:
+                current = active.health()
+                if current['state'] == 'ready':
+                    current['state'] = 'playing'
+                return current
             return self.status
         self.stop()
         self.generation = cue["generation"]
@@ -80,6 +99,12 @@ class Station:
             dict(v=1, start="cue", nodes={"cue": node}),
             {"cue": track},
         )
+        if self.reopen:
+            if any(not port.is_open for port in self.ports):
+                self.close_pair()
+                self.reopen()
+            return BinaryPlayer(scene, *self.ports, reopen=self.reopen, retries=1,
+                                failure_policy='reconnect', keep_open=True)
         return BinaryPlayer(scene, *self.ports)
 
     def run(self, cue, claimed):
@@ -87,14 +112,17 @@ class Station:
             player = self.player(cue)
 
             def acquire():
+                self.active = player
                 claimed.set()
                 return player, None
 
             self.group.play(f"g{self.generation}", acquire, interruptible=True)
             self.status = player.health()
         except Exception as error:
-            self.status = {"state": "failed", "reason": type(error).__name__}
+            health = self.active.health() if self.active else {}
+            self.status = dict(health, state='failed', reason=type(error).__name__)
         finally:
+            self.active = None
             claimed.set()
 
 

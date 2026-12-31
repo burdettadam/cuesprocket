@@ -82,7 +82,7 @@ async function send(cmd) {
       healthButton.hidden = false;
       healthButton.onclick = () => send('status');
       const h = data.outputs;
-      el('health').textContent = 'Controllers: '+h.state+(h.strip ? ' / strip '+h.strip.sent+' / power '+h.power.sent+' / timeouts '+(h.strip.timeouts+h.power.timeouts) : '');
+      el('health').textContent = 'Controllers: '+h.state+(h.fault?' / last fault '+h.fault:'')+(h.attempts?' / reconnects '+h.recoveries+' of '+h.attempts:'')+(h.strip ? ' / strip '+h.strip.sent+' / power '+h.power.sent+' / timeouts '+(h.strip.timeouts+h.power.timeouts) : '');
     }
     present(data);
   } catch { el('log').textContent = 'Connection failed. Start the local simulator and reload.'; }

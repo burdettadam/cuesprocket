@@ -36,6 +36,75 @@ class Faults(unittest.TestCase):
         row = None if value is None else bytes([value]) * 457
         self.player.pump(ms * 1000000, row)
 
+    def test_silent_after_start(self):
+        from cuesprocket_scenes import RestartRequired
+        for policy in ('isolate', 'reconnect', 'abort', 'restart'):
+            for side in range(2):
+                with self.subTest(policy=policy, side=side):
+                    ports = self.port(456), self.port(1)
+                    fresh = self.port(456), self.port(1)
+                    self.ms = 0
+                    self.player = BinaryPlayer(self.scene, *ports, reopen=lambda: fresh,
+                                               failure_policy=policy, backoff=lambda _: None)
+                    self.player._send(BLACKOUT, True)
+                    def lose():
+                        for ms in range(0, 600, 10):
+                            self.tick(ms, 150 if ms % 70 == 0 else None)
+                    with patch.object(ports[side], 'read', return_value=b''):
+                        if policy in ('abort', 'restart'):
+                            error = RestartRequired if policy == 'restart' else OSError
+                            with self.assertRaises(error):
+                                lose()
+                            self.assertTrue(self.player.closed)
+                            self.assertEqual(self.player.attempts, 0)
+                        else:
+                            lose()
+                            health = self.player.health()
+                            if policy == 'isolate':
+                                self.assertEqual(health['state'], 'degraded')
+                                self.assertTrue(any(ports[1-side].output()))
+                            else:
+                                self.assertEqual(health['recoveries'], 1)
+                                self.assertTrue(all(any(port.output()) for port in fresh))
+                        self.assertEqual(self.player.health()['fault'], ('strip', 'power')[side])
+
+    def test_stop_signals_precede_blocking_cleanup(self):
+        from cuesprocket_scenes import play
+        from unittest.mock import Mock
+        events = []
+        audio = Mock()
+        audio.start.side_effect = lambda: events.append('started')
+        audio.stop.side_effect = lambda: events.append('audio')
+        stop = self.player.stop
+        def shutdown():
+            events.append('blackout')
+            stop()
+        with patch.object(self.player, 'stop', shutdown):
+            play(self.player, audio, cancelled=lambda: bool(events),
+                 stop_effects=lambda: events.append('radio'))
+        self.assertEqual(events[:4], ['started', 'radio', 'audio', 'blackout'])
+
+    def test_calibration(self):
+        from diagnose import calibration, generate
+        from pathlib import Path
+        import wave
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory) / 'signals'
+            points = generate(dest)['expected_ms']
+            with wave.open(str(dest / 'clicks.wav')) as sound:
+                samples = sound.readframes(sound.getnframes())
+            light = (dest / 'pulses.rgb').read_bytes()
+            for ms in points:
+                self.assertEqual(samples[ms*48-1:ms*48+1], bytes([128, 144]))
+                self.assertEqual(light[ms*15//1000*457], 64)
+            rows = [dict(audio=t+106, strip=t+6, power=t+12) for t in points]
+            rows[3]['audio'] += 300
+            report = calibration(dict(observed_ms=rows))
+            self.assertEqual(report['audio']['lag_ms'], 100)
+            self.assertEqual(report['power']['lag_ms'], 6)
+            with self.assertRaises(ValueError):
+                calibration(dict(observed_ms=rows[::-1]))
+
     def test_pause_beats_redelivery(self):
         with (
             patch.dict(os.environ, CUE_BUILD=self.root, CUE_PORTS=""),

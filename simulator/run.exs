@@ -17,7 +17,7 @@ defmodule Renderer do
 
   def handle_call(args, _, current) do
     # Allow the initial serial reset before accepting station input.
-    timeout = if is_nil(current), do: 8_000, else: 2_000
+    timeout = if is_nil(current), do: 8_000, else: 6_000
     port = current || Port.open({:spawn_executable, System.find_executable("python3")}, [
       :binary, :exit_status, {:line, 4096}, {:args, ["-B", Path.join(__DIR__, "beacon.py")]}
     ])

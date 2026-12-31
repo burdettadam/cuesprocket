@@ -328,6 +328,7 @@ class FrameLink:
     def __init__(self, tx, profile=NANO_V2):
         self.tx, self.profile = tx, profile
         self.serial_seq = self.misses = self.resyncs = self.failures = 0
+        self.last_ack_ns = None
         self.latency = Timing()
         self.begin()
 
@@ -339,7 +340,7 @@ class FrameLink:
         self.gate = FrameGate()
 
     def health(self):
-        return dict(sent=self.gate.sent, suppressed=self.gate.skipped,
+        return dict(last_ack_ns=self.last_ack_ns, sent=self.gate.sent, suppressed=self.gate.skipped,
                     timeouts=self.misses, recoveries=self.resyncs,
                     failures=self.failures, abandoned=self.abandoned,
                     acknowledgement=self.latency.report())
@@ -386,6 +387,7 @@ class FrameLink:
     def accept(self, line, now):
         if not self.expected or line != self.expected:
             return False
+        self.last_ack_ns = round(now * 1e9)
         self.latency.add((now - self.sent_at) * 1e9)
         self.expected = None
         self.deadline = 0
@@ -402,6 +404,19 @@ def _delay(profile):
     return (profile.layout.stride + 7) * 10000 // 115200 + 4
 
 
+class RestartRequired(OSError):
+    """The supervising host must open a fresh session before accepting work."""
+
+
+def receiver_fault(link, policy):
+    """Map terminal loss to a host action without restarting a process here."""
+    if policy not in ('isolate', 'abort', 'restart', 'reconnect'):
+        raise ValueError('invalid receiver failure policy')
+    if link.abandoned and policy != 'isolate':
+        error = RestartRequired if policy == 'restart' else OSError
+        raise error(('power' if link.tx else 'strip') + ' receiver exhausted retries')
+
+
 class BinaryPlayer:
     """Single-writer bridge to two dedicated CueReceiver serial ports.
 
@@ -410,7 +425,13 @@ class BinaryPlayer:
     """
 
     def __init__(self, scene, strip, power, *, profile=NANO_V2, reopen=None,
-                 retries=3, backoff=sleep):
+                 retries=3, backoff=sleep, failure_policy='isolate', keep_open=False):
+        self.keep_open = keep_open
+        if failure_policy == 'reconnect' and (reopen is None or not retries):
+            raise ValueError('reconnect requires a port factory and retries')
+        self.failure_policy = failure_policy
+        self.fault = None
+        self.interrupted = lambda: False
         if not isinstance(profile, ReceiverProfile):
             raise ValueError('expected a receiver profile')
         self.profile = profile
@@ -428,6 +449,7 @@ class BinaryPlayer:
         self.attempts = self.recoveries = 0
         self.last_ack_ns = None
         self.links = [FrameLink(tx, profile) for tx in (False, True)]
+        receiver_fault(self.links[0], failure_policy)
         self.pending = []
         self.lateness = Timing()
         self.scheduled = self.skipped = 0
@@ -437,7 +459,9 @@ class BinaryPlayer:
             self._recover(fault)
 
     def health(self):
-        return dict(state=self.state, attempts=self.attempts, recoveries=self.recoveries,
+        degraded = any(link.abandoned for link in self.links)
+        state = 'degraded' if degraded and not self.closed else self.state
+        return dict(state=state, fault=self.fault, attempts=self.attempts, recoveries=self.recoveries,
                     last_ack_ns=self.last_ack_ns,
                     scheduled=self.scheduled, skipped=self.skipped, lateness=self.lateness.report(),
                     strip=self.links[0].health(), power=self.links[1].health())
@@ -475,6 +499,8 @@ class BinaryPlayer:
             if port.read(len(expected)) != expected:
                 raise OSError('wrong sequence, receiver width or missing acknowledgement')
         self.last_ack_ns = monotonic_ns()
+        for link in self.links:
+            link.last_ack_ns = self.last_ack_ns
 
     def pump(self, now, row=None):
         # Service both ports independently. Keep at most the latest live row.
@@ -494,8 +520,13 @@ class BinaryPlayer:
                         if b'\n' in link.partial:
                             line, link.partial = link.partial.split(b'\n', 1)
                             if link.accept(line.rstrip(b'\r'), seconds):
-                                self.last_ack_ns = now
+                                stamps = [item.last_ack_ns for item in self.links]
+                                if None not in stamps:
+                                    self.last_ack_ns = min(stamps)
                 frame = link.expire(seconds)
+                if link.abandoned:
+                    self.fault = 'power' if link.tx else 'strip'
+                    receiver_fault(link, self.failure_policy)
                 if frame is None and not link.expected and not link.abandoned and link.queued is not None:
                     frame = link.prepare(link.queued, seconds)
                     link.queued = None
@@ -509,8 +540,6 @@ class BinaryPlayer:
                 self.deadline = max(now + 1, self.deadline)
         except OSError as fault:
             self.pending = []
-            for link in self.links:
-                link.begin()
             self._recover(fault)
 
     def _disconnect(self):
@@ -527,25 +556,42 @@ class BinaryPlayer:
         self._ports = ()
 
     def _recover(self, fault):
+        terminal = any(link.abandoned for link in self.links)
         self._disconnect()
         self.closed = True
         self.state = 'failed'
+        if isinstance(fault, RestartRequired):
+            raise fault
+        if self.failure_policy == 'restart' and isinstance(fault, OSError):
+            raise RestartRequired(str(fault)) from fault
+        if self.failure_policy == 'abort' or (terminal and self.failure_policy != 'reconnect'):
+            raise fault
         if self._reopen is None or not isinstance(fault, OSError) or not self._retries:
             raise fault
         for attempt in range(self._retries):
-            self.state = 'reconnecting'
+            self.state = 'recovering'
             self.attempts += 1
             try:
-                self._backoff(0.05 * 2 ** attempt)
+                delay = 0.05 * 2 ** attempt
+                if self._backoff is sleep:
+                    while delay > 0 and not self.interrupted():
+                        sleep(min(0.02, delay))
+                        delay -= 0.02
+                else:
+                    self._backoff(delay)
+                if self.interrupted():
+                    raise InterruptedError('recovery cancelled')
                 self._ports = tuple(self._reopen())
                 self._prepare()
                 self._send(self.profile.layout.blackout, True)
+                for link in self.links:
+                    link.begin()
                 self.recoveries += 1
                 break  # Only the next live tick may restore light.
             except BaseException as error:
                 self._disconnect()
                 self.state = 'failed'
-                if not isinstance(error, OSError) or attempt + 1 == self._retries:
+                if isinstance(error, InterruptedError) or not isinstance(error, OSError) or attempt + 1 == self._retries:
                     raise
         self.closed = False
         self.state = 'connected'
@@ -569,7 +615,7 @@ class BinaryPlayer:
             self._recover(fault)
         self.closed = final
         self.state = 'stopped' if final else 'connected'
-        if final and self._reopen is not None:
+        if final and not self.keep_open and self._reopen is not None:
             for port in self._ports:
                 try:
                     port.close()
@@ -662,7 +708,7 @@ class OutputGroup:
                 self._owner = None
 
 
-def play(player, audio=None, *, poll=lambda: None, cancelled=lambda: False,
+def play(player, audio=None, *, stop_effects=lambda: None, poll=lambda: None, cancelled=lambda: False,
          clock=monotonic_ns, wait=sleep, wait_readable=None):
     """Run continuous or per-node audio and interactive lighting on one clock.
 
@@ -672,6 +718,7 @@ def play(player, audio=None, *, poll=lambda: None, cancelled=lambda: False,
     """
     if player.closed:
         raise RuntimeError('playback has ended')
+    player.interrupted = cancelled
     with player:
         if cancelled():
             return None
@@ -686,6 +733,7 @@ def play(player, audio=None, *, poll=lambda: None, cancelled=lambda: False,
                 audio.select(player._scene.node, player._scene.visit, 0)
             elif audio is not None:
                 audio.start()
+            player.state = 'playing'
             previous = clock()
             epoch = previous + player.profile.audio_lead_ms * 1_000_000
             # Pre-stage the first output so the receiver latch consumes lead time.
@@ -764,8 +812,12 @@ def play(player, audio=None, *, poll=lambda: None, cancelled=lambda: False,
                         due = min(due, start + opening)
             return None
         finally:
+            # Signal independent outputs before waiting for serial acknowledgements.
             try:
-                player.stop()
+                try:
+                    stop_effects()
+                finally:
+                    if audio is not None:
+                        audio.stop()
             finally:
-                if audio is not None:
-                    audio.stop()
+                player.stop()

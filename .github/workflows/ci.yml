@@ -37,6 +37,7 @@ jobs:
           ruff check --select E9,F scenes simulator examples firmware
           clang-format --dry-run --Werror firmware/virtual.cpp firmware/bench.cpp firmware/check.cpp firmware/CueReceiver/Receiver.h firmware/CueReceiver/CueReceiver.ino
           python simulator/check_faults.py
+          python simulator/check_restart.py
           python simulator/conformance.py
           python simulator/endurance.py --seconds 30
           python simulator/trace.py --check

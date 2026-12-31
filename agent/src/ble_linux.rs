@@ -18,7 +18,59 @@ pub struct LinuxRadio {
     socket: Option<HciSocket>,
 }
 
+/// Resolve an unambiguous USB controller. Never fall back to the speaker.
+pub fn dedicated_usb(audio: u16) -> HardwareResult<u16> {
+    let mut devices = Vec::new();
+    let error = |_| HardwareError::Driver("cannot inspect Bluetooth adapters".into());
+    for item in std::fs::read_dir("/sys/class/bluetooth").map_err(error)? {
+        let item = item.map_err(error)?;
+        if let Some(index) = item
+            .file_name()
+            .to_string_lossy()
+            .strip_prefix("hci")
+            .and_then(|n| n.parse::<u16>().ok())
+        {
+            let path = item.path().canonicalize().map_err(error)?;
+            if path.iter().any(|part| {
+                part.to_string_lossy()
+                    .strip_prefix("usb")
+                    .and_then(|n| n.parse::<u16>().ok())
+                    .is_some()
+            }) {
+                devices.push(index);
+            }
+        }
+    }
+    select_usb(&devices, audio)
+}
+
+fn select_usb(indices: &[u16], audio: u16) -> HardwareResult<u16> {
+    match indices {
+        [only] if *only != audio && *only != u16::MAX => Ok(*only),
+        _ => Err(HardwareError::Driver(
+            "expected one dedicated USB transmitter".into(),
+        )),
+    }
+}
+
+#[test]
+fn usb_selection_fails_closed() {
+    assert_eq!(select_usb(&[3], 0).unwrap(), 3);
+    for ids in [&[][..], &[0], &[1, 2]] {
+        assert!(select_usb(ids, 0).is_err());
+    }
+}
+
 impl LinuxRadio {
+    /// Supervisor cleanup after the previous owner has exited.
+    /// A disallowed command is not confirmation of a stopped advertisement.
+    pub fn emergency_stop(&mut self) -> HardwareResult<()> {
+        if self.socket.is_some() {
+            return self.stop();
+        }
+        HciSocket::open(self.index)?.set_advertising_enable(false)
+    }
+
     /// Reserve the dedicated advertising adapter. Never touch the audio controller.
     pub fn new(index: u16, audio_index: Option<u16>) -> HardwareResult<Self> {
         if index == u16::MAX || Some(index) == audio_index {
