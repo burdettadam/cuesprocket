@@ -345,6 +345,33 @@ class FrameLink:
                     failures=self.failures, abandoned=self.abandoned,
                     acknowledgement=self.latency.report())
 
+    def service_track(self, now, track, start, index, transmit, stop, timeout):
+        """Advance one receiver by absolute time, skipping obsolete rows."""
+        if self.stopping:
+            if now >= self.deadline:
+                timeout(now)
+            return index, max(.001, self.deadline - now)
+        if track is None:
+            return index, .25
+        duration = track.duration_ns / 1e9
+        elapsed = now - start
+        if elapsed < 0:
+            return index, -elapsed
+        if elapsed >= duration:
+            stop(now)
+            return -1, .1
+        if self.expected and self.deadline:
+            if now >= self.deadline:
+                timeout(now)
+                return -1, .1
+            return index, max(.001, min(self.deadline - now, duration - elapsed))
+        ns = int(elapsed * 1e9)
+        frame = track.layout.frame_index(ns)
+        if frame > index:
+            transmit(track.frame_at(ns), now=now)
+            index = frame
+        return index, max(.001, min(duration, (frame + 1) / track.layout.fps) - elapsed)
+
     def prepare(self, row, now, cancel=False):
         value = _scaled(row, self.tx, self.profile)
         if not cancel and not self.gate.due(value, round(now * 1e9)):
@@ -821,3 +848,75 @@ def play(player, audio=None, *, stop_effects=lambda: None, poll=lambda: None, ca
                         audio.stop()
             finally:
                 player.stop()
+
+
+def load_playlists(paths, *, layout=DEFAULT_FORMAT):
+    """Return slot -> (mapped track, id). Caller owns the returned mappings."""
+    import json
+    from pathlib import Path
+    tracks, identities = {}, {}
+    try:
+        for source in paths:
+            path = Path(source)
+            local = set()
+            entries = json.loads(path.read_text(encoding='utf-8'))
+            if not isinstance(entries, list):
+                raise ValueError('expected a playlist array')
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    raise ValueError('expected a track object')
+                name, slot, duration, digest = (entry.get(k) for k in ('id', 'slot', 'duration_ms', 'sha256'))
+                if (not isinstance(name, str) or not name.isascii() or not name.replace('_', '').isalnum()
+                        or type(slot) is not int or not 1 <= slot <= 255 or slot in local
+                        or type(duration) is not int or not isinstance(digest, str)):
+                    raise ValueError('invalid or duplicate playlist entry')
+                local.add(slot)
+                file = (path.parent / (name + '.rgb')).resolve(strict=True)
+                if file.parent != path.parent.resolve():
+                    raise ValueError('track outside playlist')
+                identity = (file, name, duration, digest)
+                if slot in identities:
+                    if identities[slot] != identity:
+                        raise ValueError('conflicting slot')
+                    continue
+                tracks[slot] = (Track.from_file(file, duration, digest, layout=layout), name)
+                identities[slot] = identity
+        return tracks
+    except BaseException:
+        for track, _ in tracks.values():
+            track.close()
+        raise
+
+
+def write_serial(fd, data, timeout_ms=150):
+    """Complete one nonblocking packet under a single deadline."""
+    import os
+    deadline = monotonic_ns() + timeout_ms * 1_000_000
+    pending = memoryview(data)
+    while pending:
+        remaining = deadline - monotonic_ns()
+        if remaining <= 0:
+            raise TimeoutError('serial write stalled')
+        try:
+            count = os.write(fd, pending)
+        except BlockingIOError:
+            select([], [fd], [], remaining / 1e9)
+            continue
+        if count <= 0:
+            raise OSError('serial write stopped')
+        pending = pending[count:]
+
+
+def calibration_offset(samples, limit_ms=1000):
+    """Median observed output minus reference in milliseconds, for send-ahead."""
+    from statistics import median
+    if type(limit_ms) is not int or limit_ms < 0:
+        raise ValueError('invalid calibration limit')
+    offsets = []
+    for reference, observed in samples:
+        if type(reference) is not int or type(observed) is not int:
+            raise ValueError('expected millisecond timestamps')
+        offsets.append(observed - reference)
+    if len(offsets) < 3:
+        raise ValueError('need three measurements')
+    return max(-limit_ms, min(limit_ms, round(median(offsets))))

@@ -1,5 +1,5 @@
 //! Indexed local manifests and a bounded cache of verified, derived cues.
-use crate::magicband::{wearable_track, TrackCue};
+use crate::magicband::{wearable_track_with_layout, FrameLayout, TrackCue};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -56,6 +56,7 @@ pub struct CacheStats {
 }
 
 pub struct Catalog {
+    layout: FrameLayout,
     priority: Vec<u64>,
     stats: CacheStats,
     budget: usize,
@@ -66,6 +67,9 @@ pub struct Catalog {
 }
 impl Catalog {
     pub fn load(root: &Path, names: &[&str]) -> Option<Self> {
+        Self::load_with_layout(root, names, FrameLayout::STANDARD)
+    }
+    pub fn load_with_layout(root: &Path, names: &[&str], layout: FrameLayout) -> Option<Self> {
         let mut priority = Vec::new();
         let mut items = HashMap::new();
         let mut manifests = Vec::new();
@@ -94,6 +98,7 @@ impl Catalog {
             manifests.push((path, version));
         }
         let catalog = Self {
+            layout,
             root: root.to_owned(),
             manifests,
             priority,
@@ -140,7 +145,7 @@ impl Catalog {
             lead,
             wake,
         };
-        if key.stamp.4 != (item.duration_ms * 15).div_ceil(1000) * 457 {
+        if key.stamp.4 != self.layout.bytes(item.duration_ms)? as u64 {
             return None;
         }
         let result = if let Some(i) = self.entries.iter().position(|(k, _)| *k == key) {
@@ -157,7 +162,10 @@ impl Catalog {
             {
                 return None;
             }
-            Arc::new(wearable_track(&bytes, item.duration_ms, lead, wake).ok()?)
+            Arc::new(
+                wearable_track_with_layout(self.layout, &bytes, item.duration_ms, lead, wake)
+                    .ok()?,
+            )
         };
         self.stats.compiled += 1;
         let bytes = result.capacity() * std::mem::size_of::<TrackCue>();

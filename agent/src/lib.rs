@@ -12,6 +12,7 @@ pub mod clock_sync;
 pub mod magicband;
 #[cfg(feature = "rfid")]
 pub mod pn532;
+pub mod runtime;
 pub mod scene;
 pub mod wire;
 

@@ -41,8 +41,9 @@ impl Scene {
     pub fn from_payload(payload: &Value) -> Result<Self, SceneParseError> {
         let commands = payload
             .get("commands")
-            .and_then(Value::as_array)
             .ok_or(SceneParseError::MissingField("commands"))?
+            .as_array()
+            .ok_or(SceneParseError::InvalidField("commands"))?
             .iter()
             .map(SceneCommand::from_payload)
             .collect::<Result<Vec<_>, _>>()?;
@@ -58,23 +59,17 @@ impl Scene {
 
 impl SceneCommand {
     fn from_payload(payload: &Value) -> Result<Self, SceneParseError> {
-        let params = payload
-            .get("params")
-            .and_then(Value::as_object)
-            .map(|object| {
-                object
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
-
+        let params = match payload.get("params") {
+            None | Some(Value::Null) => BTreeMap::new(),
+            Some(Value::Object(map)) => map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            _ => return Err(SceneParseError::InvalidField("params")),
+        };
         Ok(Self {
             at_ms: required_u64(payload, "at_ms")?,
             command_type: required_string(payload, "type")?,
-            zone: optional_string(payload, "zone"),
-            effect: optional_string(payload, "effect"),
-            asset_id: optional_string(payload, "asset_id"),
+            zone: optional_string(payload, "zone")?,
+            effect: optional_string(payload, "effect")?,
+            asset_id: optional_string(payload, "asset_id")?,
             params,
         })
     }
@@ -102,28 +97,44 @@ fn required_string(payload: &Value, field: &'static str) -> Result<String, Scene
         .get(field)
         .and_then(Value::as_str)
         .map(ToOwned::to_owned)
-        .ok_or(SceneParseError::MissingField(field))
+        .ok_or_else(|| {
+            if payload.get(field).is_some() {
+                SceneParseError::InvalidField(field)
+            } else {
+                SceneParseError::MissingField(field)
+            }
+        })
 }
 
-fn optional_string(payload: &Value, field: &'static str) -> Option<String> {
-    payload
-        .get(field)
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
+fn optional_string(
+    payload: &Value,
+    field: &'static str,
+) -> Result<Option<String>, SceneParseError> {
+    match payload.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        _ => Err(SceneParseError::InvalidField(field)),
+    }
 }
 
 fn required_i64(payload: &Value, field: &'static str) -> Result<i64, SceneParseError> {
-    payload
-        .get(field)
-        .and_then(Value::as_i64)
-        .ok_or(SceneParseError::MissingField(field))
+    payload.get(field).and_then(Value::as_i64).ok_or_else(|| {
+        if payload.get(field).is_some() {
+            SceneParseError::InvalidField(field)
+        } else {
+            SceneParseError::MissingField(field)
+        }
+    })
 }
 
 fn required_u64(payload: &Value, field: &'static str) -> Result<u64, SceneParseError> {
-    payload
-        .get(field)
-        .and_then(Value::as_u64)
-        .ok_or(SceneParseError::MissingField(field))
+    payload.get(field).and_then(Value::as_u64).ok_or_else(|| {
+        if payload.get(field).is_some() {
+            SceneParseError::InvalidField(field)
+        } else {
+            SceneParseError::MissingField(field)
+        }
+    })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -444,4 +455,13 @@ fn invalid_lease_range_is_rejected_before_mutation() {
         normalize_led_leases(&mut scene, invalid),
         Err(SceneScheduleError::InvalidTiming)
     );
+}
+
+#[test]
+fn reject_wrong_command_shapes() {
+    for key in ["params", "zone", "effect", "asset_id"] {
+        let mut command = serde_json::json!({"type":"led","at_ms":0});
+        command[key] = serde_json::json!([]);
+        assert!(SceneCommand::from_payload(&command).is_err());
+    }
 }

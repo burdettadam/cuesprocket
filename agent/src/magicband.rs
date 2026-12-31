@@ -127,6 +127,39 @@ impl<R: Radio> MagicBand<R> {
         Ok(())
     }
 
+    /// Alternate a local effect and wake on one cancellable radio lease.
+    pub fn interleave(
+        &mut self,
+        name: &str,
+        total: u64,
+        effect: u64,
+        wake: u64,
+    ) -> HardwareResult<()> {
+        if !(100..=30000).contains(&total) || effect < 20 || wake < 20 {
+            return Err(invalid("invalid effect timing"));
+        }
+        let preset = self
+            .presets
+            .get(name)
+            .ok_or_else(|| invalid("unknown preset"))?;
+        let ping = Light::Wake.advertisement(None)?;
+        let mut steps = Vec::new();
+        let mut remaining = total;
+        for (ad, ms) in [(preset, effect), (&ping, wake)]
+            .into_iter()
+            .cycle()
+            .take(256)
+        {
+            let slice = remaining.min(ms);
+            steps.push((ad.clone(), slice));
+            remaining -= slice;
+            if remaining == 0 {
+                return self.sender.sequence(steps);
+            }
+        }
+        Err(invalid("too many radio slices"))
+    }
+
     pub fn play(&mut self, light: Light, vibration: Option<u8>, ms: u64) -> HardwareResult<()> {
         let ad = light.advertisement(vibration)?;
         self.send(&ad, ms)
@@ -322,6 +355,10 @@ mod tests {
         assert!(band.emit_effect("cue", &p).is_err());
         let fixture = Light::Rgb6([11, 23, 37]).advertisement(None).unwrap();
         band.register("local", &fixture.bytes()[7..]).unwrap();
+        band.interleave("local", 1000, 500, 100).unwrap();
+        assert!(band.interleave("missing", 1000, 500, 100).is_err());
+        assert!(band.interleave("local", 30000, 20, 20).is_err());
+        band.stop().unwrap();
         assert!(band.register("local", &fixture.bytes()[7..]).is_err());
         assert!(band.register("bad", &[0; 25]).is_err());
         p.insert("seconds".into(), json!(1.5));
@@ -349,10 +386,45 @@ pub enum TrackColor {
     Off,
 }
 
-/// Project 15 fps frames (152 RGB pixels and one power byte) onto one light.
-/// Every five frames, select the strongest hue family from the brightest frame.
-/// Keep the original time base even when adjacent colors are coalesced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameLayout {
+    pixels: usize,
+    fps: usize,
+}
+impl FrameLayout {
+    pub const STANDARD: Self = Self {
+        pixels: 152,
+        fps: 15,
+    };
+    pub fn new(pixels: usize, fps: usize) -> HardwareResult<Self> {
+        if !(1..=152).contains(&pixels) || !(5..=60).contains(&fps) || (3 * pixels + 8) * fps > 8000
+        {
+            return Err(invalid("unsupported frame size or serial rate"));
+        }
+        Ok(Self { pixels, fps })
+    }
+    pub fn stride(self) -> usize {
+        self.pixels * 3 + 1
+    }
+    pub fn bytes(self, ms: u64) -> Option<usize> {
+        usize::try_from(ms)
+            .ok()?
+            .checked_mul(self.fps)?
+            .div_ceil(1000)
+            .checked_mul(self.stride())
+    }
+}
 pub fn wearable_track(
+    frames: &[u8],
+    duration_ms: u64,
+    lead_ms: i64,
+    wake_ms: u64,
+) -> HardwareResult<Vec<TrackCue>> {
+    wearable_track_with_layout(FrameLayout::STANDARD, frames, duration_ms, lead_ms, wake_ms)
+}
+/// Project RGB frames onto a wearable in three windows per second.
+pub fn wearable_track_with_layout(
+    layout: FrameLayout,
     frames: &[u8],
     duration_ms: u64,
     lead_ms: i64,
@@ -361,7 +433,7 @@ pub fn wearable_track(
     if !(500..=600_000).contains(&duration_ms)
         || !(-250..=400).contains(&lead_ms)
         || wake_ms > 1500
-        || frames.len() != (duration_ms * 15).div_ceil(1000) as usize * 457
+        || layout.bytes(duration_ms) != Some(frames.len())
     {
         return Err(invalid("invalid wearable track or timing"));
     }
@@ -373,16 +445,21 @@ pub fn wearable_track(
             color: TrackColor::Wake,
         });
     }
-    for (i, window) in frames.chunks(457 * 5).enumerate() {
+    let stride = layout.stride();
+    let count = frames.len() / stride;
+    for i in 0..(count * 3).div_ceil(layout.fps) {
+        let first = (i * layout.fps).div_ceil(3);
+        let end = ((i + 1) * layout.fps).div_ceil(3).min(count);
+        let window = &frames[first * stride..end * stride];
         let at = (i as i64 * 1000 + 1) / 3 - lead_ms;
         if at + 100 > duration_ms as i64 {
             break;
         }
         let mut best = 0;
         let mut color = [0; 3];
-        for frame in window.chunks_exact(457) {
+        for frame in window.chunks_exact(stride) {
             let mut groups = [[0u64; 4]; 8];
-            for pixel in frame[..456].chunks_exact(3) {
+            for pixel in frame[..stride - 1].chunks_exact(3) {
                 let peak = *pixel.iter().max().unwrap() as u64;
                 if peak < 8 {
                     continue;
@@ -507,4 +584,13 @@ mod refresh_tests {
         assert_eq!(&steps[2].0.bytes()[15..], &[0, 0, 0, 176]);
         assert_eq!(steps.last().unwrap().0.bytes(), steps[0].0.bytes());
     }
+}
+
+#[test]
+fn variable_layout() {
+    let l = FrameLayout::new(2, 7).unwrap();
+    assert_eq!(l.bytes(501), Some(28));
+    assert!(wearable_track_with_layout(l, &[0; 28], 501, 0, 0).is_ok());
+    assert!(FrameLayout::new(0, 15).is_err());
+    assert!(FrameLayout::new(152, 60).is_err());
 }
