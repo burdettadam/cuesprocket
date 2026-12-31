@@ -9,7 +9,7 @@ import tempfile
 import serial
 from beacon import plan, tracks
 from cuesprocket_scenes import BinaryPlayer, InteractiveScene
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from threading import Thread, Event
 from receiver import build, VirtualPort
@@ -57,26 +57,43 @@ def test_links(paths):
             assert active.closed and active.health()["state"] == "failed"
         else:
             raise AssertionError("unplugged controller was not detected")
-        player(strip, power).stop()
 
 
-def main():
+@contextmanager
+def receivers(libraries):
+    # A failed player may leave ACKs in flight after the kernel input flush.
+    # Give the next station a new pair of PTYs and fresh firmware instances.
     with ExitStack() as stack:
-        tmp = stack.enter_context(tempfile.TemporaryDirectory())
         paths = []
-        for width in (456, 1):
+        for width, library in libraries.items():
             master, slave = pty.openpty()
             stack.callback(os.close, master)
             stack.callback(os.close, slave)
             paths.append(os.ttyname(slave))
-            rx = VirtualPort(build(tmp, width), width)
+            rx = VirtualPort(library, width)
             stack.callback(rx.close)
             stop = Event()
             thread = Thread(target=board, args=(master, rx, stop))
             thread.start()
             stack.callback(thread.join)
             stack.callback(stop.set)
+        yield paths
+
+
+def check_pairs(libraries):
+    with receivers(libraries) as paths:
         test_links(paths)
+    with receivers(libraries) as paths, ExitStack() as stack:
+        ports = [stack.enter_context(serial.Serial(path, 115200, timeout=.08, write_timeout=.08))
+                 for path in paths]
+        BinaryPlayer(InteractiveScene("serial", plan, tracks), *ports).stop()
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+        libraries = {width: build(tmp, width) for width in (456, 1)}
+        check_pairs(libraries)
+        paths = stack.enter_context(receivers(libraries))
         env = dict(os.environ, CUE_BUILD=tmp, CUE_PORTS=json.dumps(paths))
         subprocess.run(
             ["elixir", str(Path(__file__).with_name("run.exs")), "--check"],
