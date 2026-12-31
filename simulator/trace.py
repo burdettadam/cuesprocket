@@ -2,8 +2,10 @@
 
 import argparse
 import json
+import sys
 from pathlib import Path
-from beacon import evaluate, tracks
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenes"))
 from harbor import harbor
 from cuesprocket_scenes import FrameLink
 
@@ -12,7 +14,7 @@ def module(width):
     # Pinned Zig bundles Clang, LLD and freestanding headers. Embed no runtime.
     from base64 import b64encode
     from tempfile import TemporaryDirectory
-    import subprocess, sys
+    import subprocess
 
     source = Path(__file__).resolve().parents[1] / "firmware" / "virtual.cpp"
     with TemporaryDirectory() as tmp:
@@ -66,16 +68,7 @@ def lab(tx):
 
 
 def fixture():
-    states = {key: evaluate("demo", 250, key) for key in ("rfid", "phone")}
-    states["start"] = evaluate("demo", 0, "start")
-    duration = states["start"]["duration_ms"]
-    assert evaluate("demo", 249, "rfid")["status"] == "early"
-    assert evaluate("demo", duration, "phone")["status"] == "finished"
-    assert all(states[k]["status"] == "accepted" for k in ("rfid", "phone"))
-    for state in states.values():
-        row = tracks[state["node"]].frame_at(0)
-        state["bytes"] = [len(FrameLink(tx).prepare(row, 0)) for tx in (False, True)]
-    return dict(show=harbor(), states=states, open_ms=250, links=[lab(False), lab(True)])
+    return dict(show=harbor(), links=[lab(False), lab(True)])
 
 
 if __name__ == "__main__":

@@ -1,11 +1,12 @@
 """Test the local file with Playwright and Chromium. Never serve a port."""
 
 import os
+import sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
-import beacon  # Load scene package from the same checkout as the station.
-from cuesprocket_scenes import FrameLink
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenes"))
+from cuesprocket_scenes import BLACKOUT, FrameLink
 
 
 def recovery_trace(power, lost):
@@ -21,7 +22,7 @@ def recovery_trace(power, lost):
             confirmed += 1
         frame = link.expire(now)
         if not link.expected:
-            row = bytes([i * 20]) * len(beacon.tracks["tag"].frame_at(0))
+            row = bytes([i * 20]) * len(BLACKOUT)
             frame = link.prepare(row, now)
         if frame and i != lost:
             reply = link.expected
@@ -179,29 +180,11 @@ with sync_playwright() as playwright:
     expect(launch).to_contain_text("Play")
     page.set_viewport_size({"width": 360, "height": 780})
     page.locator("#lab > summary").click()
-    expect(page.locator("#strip i")).to_have_count(152)
+    expect(page.locator("#lab > summary")).to_have_text("Explore receiver faults")
+    expect(page.locator("#lab > section")).to_have_count(1)
     page.clock.install()
     page.clock.pause_at(page.evaluate("Date.now()+1000"))
-    seek.fill("0")
-    first = packet(frame(0), True)[1] * 2
-    for key, title in [
-        ("rfid", "Tag accepted"),
-        ("phone", "Phone accepted"),
-    ]:
-        page.locator("#start").dispatch_event("click")
-        expect(page.locator("#phone")).to_be_disabled()
-        page.clock.fast_forward(300)
-        expect(page.locator("#" + key)).to_be_enabled()
-        page.locator("#" + key).dispatch_event("click")
-        expect(page.locator("#status")).to_have_text(title)
-        check_meter(first)
-        page.clock.fast_forward(850)
-        expect(page.locator("#status")).to_have_text("Choice complete")
-        check_meter(first)
     page.set_viewport_size({"width": 1100, "height": 850})
-    page.locator("#start").dispatch_event("click")
-    page.clock.fast_forward(6010)
-    expect(page.locator("#status")).to_have_text("Timed out")
 
     def click(selector):
         page.locator(selector).dispatch_event("click")

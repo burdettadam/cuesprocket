@@ -25,7 +25,7 @@ A Python-only [example](../examples/basic-player/run.py) can exercise both outpu
 
 An old recovery policy stopped both outputs when one lost a reply. Retrying the missed row might replay a stale effect. I moved recovery into FrameLink, with a separate instance per output. A late acknowledgement cannot release the barrier because the cancel has its own sequence number.
 
-Open the [interactive demo](https://burdettadam.github.io/cuesprocket/), expand **Explore tag choices and receiver faults** and press **Step** twice, arm **Lose next ACK** on the strip, then step four more times. The [fixture generator](../simulator/trace.py) builds the receivers and a changing row every 66.67 ms.
+Open the [interactive demo](https://burdettadam.github.io/cuesprocket/), expand **Explore receiver faults** and press **Step** twice, arm **Lose next ACK** on the strip, then step four more times. The [fixture generator](../simulator/trace.py) builds the receivers and a changing row every 66.67 ms.
 
 | Row | Strip | Power |
 | --- | --- | --- |

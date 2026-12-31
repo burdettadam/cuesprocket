@@ -4,8 +4,6 @@
 
 CueSprocket turns a tag scan or phone tap into a timed light show. It tracks quest progress locally, so players can keep going offline.
 
-![Harbor beacon simulation showing amber for a tag, mint for a phone and darkness on timeout](docs/beacon.gif)
-
 **[Try the interactive demo](https://burdettadam.github.io/cuesprocket/)** — Play Harbor Lights and scrub the waveform to follow the LED ring, wireless lights and Bluetooth wristband.
 
 [Engineering case study](docs/engineering.md) | [Hardware reference](docs/hardware.md) | [Pi measurements](docs/field-test.md) | [Test results](docs/qualification.md)
