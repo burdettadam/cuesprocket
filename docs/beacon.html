@@ -12,7 +12,7 @@ button{font:inherit;font-weight:600;padding:10px 16px;border:1px solid #53768e;b
 button:hover:not(:disabled),button.primary{background:#79edd2;color:#112636}button:disabled{opacity:.48;cursor:default}button:focus-visible{outline:3px solid #ffbb69}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between}
 #strip{display:grid;grid-template-columns:repeat(19,1fr);gap:5px;margin:20px 0;--lamp:#2c4253}
-i{border-radius:5px;background:var(--lamp);height:clamp(8px,2vw,16px)}progress,meter{width:100%;accent-color:#79edd2}progress{height:8px;margin-bottom:14px}
+i{border-radius:5px;background:var(--lamp);height:clamp(8px,2vw,16px)}progress{width:100%;accent-color:#79edd2}progress{height:8px;margin-bottom:14px}
 select{font:inherit;background:#183044;color:white;border:1px solid #53768e;border-radius:6px;padding:6px}article{background:#122739;border-radius:12px;padding:14px;margin:14px 0}article output{display:block;min-height:3em}article label{display:block;margin:8px 0}article input[type=range]{width:100%;accent-color:#79edd2}#history{overflow:auto;font-size:13px}article .sample{height:12px;border-radius:6px;margin:10px 0}h3{margin:0}button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #ffbb69}body{background:#060e1c;color:#edf6ff}main{max-width:970px;padding:22px clamp(12px,4vw,36px) 44px}#mast{display:flex;justify-content:space-between;align-items:center;margin:0 0 22px;font-size:18px;font-weight:750;letter-spacing:-.04em}#mast a{color:#a7bfd2;font-size:14px;letter-spacing:0;text-decoration:none}#mast b{color:#61f6dd;margin-right:8px}#stage{overflow:hidden;background:#0d1b30;border:1px solid #253952;border-radius:20px;box-shadow:0 20px 60px #0003}.view{position:relative}#sky{display:block;width:100%;aspect-ratio:2.05}#headline{position:absolute;top:6%;left:4%;pointer-events:none;text-shadow:0 2px 12px #001228}#headline h1{font-size:clamp(25px,5vw,46px);margin:0;line-height:1.1}#headline small,.caption{font:600 11px/2 monospace;letter-spacing:.12em;color:#87eee2}#deck{padding:16px 4% 20px}.stamp{font:13px monospace;color:#bad1e9;font-variant-numeric:tabular-nums}#scope{position:relative;height:78px;margin:6px 0 12px}#wave,#seek{position:absolute;inset:0;width:100%;height:100%;margin:0}#seek{opacity:0;cursor:ew-resize;touch-action:pan-y}#scope:focus-within{outline:2px solid #fff}#transport{display:flex;gap:8px;align-items:center}#transport button{padding:9px 16px;font-size:15px;border-radius:24px}#launch{min-width:130px}#sound{margin-left:auto}#route{margin:26px 0 18px}#route p{font-size:15px}#route h2{margin-bottom:3px}#circuit{display:grid;grid-template-columns:28% 24% 48%;align-items:center;position:relative;padding:8px 0}#circuit svg{width:100%;height:100%}.node{padding:12px 14px;border-radius:10px;background:#102039;border:1px solid #2b405e;line-height:1.3}.node strong{font-size:15px;display:block}.node span{color:#aac0dc;font-size:13px}#dest{display:grid;gap:7px}.node em{display:block;color:var(--accent,#79edd2);font:12px/1.6 monospace;font-style:normal}.wire{position:relative;align-self:stretch}.wire svg{position:absolute;overflow:visible}.wire path{vector-effect:non-scaling-stroke;stroke-width:2;fill:none}.wire circle{filter:drop-shadow(0 0 4px currentColor)}#lab{border-top:1px solid #253952;padding:15px 0}summary{cursor:pointer;color:#96c6e2;font-weight:600}#lab h2{font-size:20px}button:focus-visible,summary:focus-visible{outline:2px solid white}@media(max-width:600px){#mast{margin-bottom:12px}#sky{aspect-ratio:1.45}#headline small{font-size:9px}#transport button{padding:9px 11px;font-size:14px}#launch{min-width:104px}#deck{padding:11px 12px 16px}#scope{height:62px}#circuit{grid-template-columns:32% 16% 52%}.node{padding:9px}.node strong{font-size:13px}.node span,.node em{font-size:11px}.caption,.stamp{font-size:11px}#route{margin-top:19px}}
 
 #sky{aspect-ratio:2.05}#headline h1{font-size:clamp(24px,3.7vw,36px)}#headline{top:4%;left:3%}#notice:not(:empty){color:#ffdb99;margin-top:10px;font-size:14px}#transport{flex-wrap:wrap}#transport button{min-height:44px;touch-action:manipulation}.wire{pointer-events:none}
@@ -29,6 +29,10 @@ select{font:inherit;background:#183044;color:white;border:1px solid #53768e;bord
 #transmitters button[aria-pressed=false] span{color:#acbbce}
 #code a{color:#79edd2;text-decoration:underline;text-underline-offset:3px}
 @media(max-width:540px){#transmitters{margin:6px 10px 0;gap:5px}#transmitters button{font-size:12px;padding:8px}#transmitters button:after{font-size:10px;right:6px;top:11px}#transmitters small,#transmitters span{font-size:11px}}
+#coilPanel{position:relative;min-width:0}
+#transmitters #coilTx{width:100%;height:100%;padding-bottom:20px}
+#power{position:absolute;left:8px;right:8px;bottom:9px;height:7px;border-radius:5px;background:#35465d;overflow:hidden;pointer-events:none}
+#power::before{content:"";display:block;height:100%;width:var(--fill,0%);background:#ffd394;border-radius:inherit}
 </style>
 <main>
 <nav id="mast"><div><b aria-hidden="true">&#9646;&#9637;&#9646;</b>CueSprocket</div><a href="https://github.com/burdettadam/cuesprocket">View source &#8599;</a></nav>
@@ -36,7 +40,8 @@ select{font:inherit;background:#183044;color:white;border:1px solid #53768e;bord
  <div class="view"><canvas id="sky" aria-label="Harbor fireworks inside a 152-pixel LED ring, a transmitter coil powering five wireless LEDs and a Bluetooth transmitter sending colors to a wristband"></canvas>
  <div id="headline"><small>SCENE 01 &nbsp; / &nbsp; 152 LEDs</small><h1>Harbor Lights</h1></div></div>
  <div id="transmitters" role="group" aria-label="Toggle simulated transmitters">
- <button id="coilTx" aria-label="Wireless power transmitter" aria-pressed="true" style="--tint:#ffd394">Coil power<small>Coil &rarr; 5 passive LEDs</small><span id="field"></span></button>
+ <div id="coilPanel"><button id="coilTx" aria-describedby="field" aria-label="Wireless power transmitter" aria-pressed="true" style="--tint:#ffd394">Coil power<small>Coil &rarr; 5 passive LEDs</small><span id="field"></span></button>
+ <div id="power" role="meter" aria-label="Coil PWM duty" aria-valuemin="0" aria-valuemax="255" aria-valuenow="0"></div></div>
  <button id="bleTx" aria-label="Bluetooth transmitter" aria-pressed="true" style="--tint:#97ceff">Bluetooth<small>RGB cue &rarr; wristband</small><span id="broadcast"></span></button>
  </div>
  <div id="deck">
@@ -63,7 +68,7 @@ select{font:inherit;background:#183044;color:white;border:1px solid #53768e;bord
 <progress id="timeline" aria-label="Time remaining" max="1" value="1"></progress>
 <div class="row"><small>152 PIXELS</small><output id="bytes">No packets</output></div>
 <div id="strip" aria-hidden="true"></div>
-<div class="row"><label for="power">PWM duty</label><output id="duty">0%</output></div><meter id="power" max="255" value="0"></meter></section>
+</section>
 <section><h2>Receiver lab</h2>
 <p>Two WebAssembly controllers run the Nano parser. Try losing a reply, unplugging a link, or adding latency. Each step advances one 15 Hz row.</p>
 <div class="row"><label>Speed <select id="speed"><option value="500">Slow</option><option value="67">1x</option><option value="130">0.5x</option></select></label>
@@ -88,8 +93,6 @@ function show(key, title) {
   const state = fixture.states[key];
   el('status').textContent = title;
   strip.style.setProperty('--lamp', state ? 'rgb('+state.rgb.join(',')+')' : '#2c4253');
-  el('power').value = state ? state.power * 2 : 0;
-  el('duty').textContent = Math.round(100 * el('power').value / 255)+'%';
   el('bytes').textContent = state ? state.bytes.join(' + ')+' B / strip + power' : 'Outputs off';
   began = performance.now();
   if (state) tick();
@@ -344,7 +347,6 @@ el('reset').click();
    const event=bursts.filter(b=>b[0]<=time*fps).pop();
    const intensity=Number(enabled('bleTx'))*clamp(1-(time-event[0]/fps)/.85),color='#'+event[2];
    const on=intensity>0;
-   el('field').textContent=enabled('coilTx')?Math.round(power*100)+'% duty':'Field off';
    el('broadcast').textContent=!enabled('bleTx')?'TX off':on?'RGB '+color.toUpperCase():'Idle';
    el('bleTx').style.setProperty('--tint',on?color:'#97ceff');
    label(right,top-21*size,'Wristband RX');
@@ -378,7 +380,13 @@ const paths=[...document.querySelectorAll('.wire path')],dots=[...document.query
  function draw(t){
    pos=Math.min(duration,Math.max(0,t));seek.value=pos;
    const index=Math.floor(pos*fps),[strip,pwm]=rows[index],power=pwm.values[0];
-   harbor(pos===0 && !running ? .32 : pos,strip.values,enabled('coilTx')?power/255:0);
+   const coilOn=enabled('coilTx'),duty=coilOn?power:0,ratio=duty/255;
+   const percent=Math.round(ratio*100)+'%',meter=el('power');
+   meter.style.setProperty('--fill',ratio*100+'%');
+   meter.setAttribute('aria-valuenow',duty);
+   meter.setAttribute('aria-valuetext',coilOn?percent:'Transmitter off');
+   el('field').textContent=coilOn?percent+' PWM duty':'Field off';
+   harbor(pos===0 && !running ? .32 : pos,strip.values,ratio);
    const [c,w,h]=fit('wave'),cursor=w*pos/duration;
    c.clearRect(0,0,w,h);
    for(let x=0;x<w;x+=3){
@@ -396,7 +404,7 @@ const paths=[...document.querySelectorAll('.wire path')],dots=[...document.query
    el('frameNo').textContent='Row '+index;
    el('level').textContent=muted?'Muted':running&&!source?'Silent':'Peak '+Math.round(100*(bins[Math.floor(pos*bins.length/duration)]||0))+'%';
    el('rgbData').textContent=strip.size+' B · ACK '+index;
-   el('powerData').textContent=(enabled('coilTx')?Math.round(power/255*100)+'%':'TX off')+' · ACK '+index;
+   el('powerData').textContent=(coilOn?percent:'TX off')+' · ACK '+index;
    paths.forEach((p,k)=>{
      const at=p.getPointAtLength(p.getTotalLength()*((pos*1.5+k*.24)%1));
      dots[k].setAttribute('cx',at.x);dots[k].setAttribute('cy',at.y);

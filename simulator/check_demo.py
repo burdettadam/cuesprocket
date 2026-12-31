@@ -76,6 +76,7 @@ def check_touch(browser, url, mode):
     expect(play).to_contain_text("Replay", timeout=5000)
     expect(mobile.locator("#radioData")).to_have_text("Lights off")
     expect(mobile.locator("#powerData")).to_contain_text("0%")
+    expect(mobile.get_by_role("meter")).to_have_attribute("aria-valuenow", "0")
     expect(mobile.locator("#rgbData")).to_contain_text("ACK 240")
     play.tap()
     mobile.wait_for_function(
@@ -122,24 +123,39 @@ with sync_playwright() as playwright:
     from harbor import frame, BURSTS
     from cuesprocket_scenes import packet
 
+    meter = page.get_by_role("meter", name="Coil PWM duty")
+    expect(meter).to_be_visible()
+    expect(page.locator("#lab meter, #lab [role=meter], #duty")).to_have_count(0)
+
+    def check_meter(value):
+        expect(meter).to_have_attribute("aria-valuenow", str(value))
+        width, fill = meter.evaluate(
+            "e => [e.clientWidth, parseFloat(getComputedStyle(e, '::before').width)]"
+        )
+        assert width > 0 and abs(fill - width * value / 255) < 1
+
     for index, _, _ in peaks:
         seek.fill(str((index * 100 // 15 + 1) / 100))
         expect(page.locator("#rgbData")).to_contain_text(f"ACK {index}")
         color = next(color for start, _, color, _ in BURSTS if start == index)
         expect(page.locator("#radioData")).to_have_text("RGB #" + color.upper())
         duty = packet(frame(index), True)[1] * 2
+        check_meter(duty)
         expect(page.locator("#powerData")).to_have_text(
             f"{round(100 * duty / 255)}% · ACK {index}"
         )
         expect(page.locator("#broadcast")).to_have_text("RGB #" + color.upper())
-        expect(page.locator("#field")).to_have_text(f"{round(100 * duty / 255)}% duty")
+        expect(page.locator("#field")).to_have_text(
+            f"{round(100 * duty / 255)}% PWM duty"
+        )
     page.locator("#coilTx").click()
+    check_meter(0)
     expect(page.locator("#field")).to_have_text("Field off")
     expect(page.locator("#broadcast")).to_have_text("RGB #" + color.upper())
     page.locator("#coilTx").click()
     page.locator("#bleTx").click()
     expect(page.locator("#broadcast")).to_have_text("TX off")
-    expect(page.locator("#field")).to_have_text(f"{round(100 * duty / 255)}% duty")
+    expect(page.locator("#field")).to_have_text(f"{round(100 * duty / 255)}% PWM duty")
     expect(page.locator("#rgbData")).to_contain_text(f"ACK {index}")
     page.locator("#bleTx").click()
     expect(page.locator("#broadcast")).to_have_text("RGB #" + color.upper())
@@ -148,6 +164,7 @@ with sync_playwright() as playwright:
     seek.fill("15.7")
     launch.click()
     expect(launch).to_contain_text("Replay", timeout=10000)
+    check_meter(0)
     expect(page.locator("#powerData")).to_contain_text("0% · ACK 240")
     page.locator("#rewind").click()
     expect(seek).to_have_value("0")
@@ -165,9 +182,11 @@ with sync_playwright() as playwright:
     expect(page.locator("#strip i")).to_have_count(152)
     page.clock.install()
     page.clock.pause_at(page.evaluate("Date.now()+1000"))
-    for key, title, duty in [
-        ("rfid", "Tag accepted", "25%"),
-        ("phone", "Phone accepted", "38%"),
+    seek.fill("0")
+    first = packet(frame(0), True)[1] * 2
+    for key, title in [
+        ("rfid", "Tag accepted"),
+        ("phone", "Phone accepted"),
     ]:
         page.locator("#start").dispatch_event("click")
         expect(page.locator("#phone")).to_be_disabled()
@@ -175,10 +194,10 @@ with sync_playwright() as playwright:
         expect(page.locator("#" + key)).to_be_enabled()
         page.locator("#" + key).dispatch_event("click")
         expect(page.locator("#status")).to_have_text(title)
-        expect(page.locator("#duty")).to_have_text(duty)
+        check_meter(first)
         page.clock.fast_forward(850)
         expect(page.locator("#status")).to_have_text("Choice complete")
-        expect(page.locator("#duty")).to_have_text("0%")
+        check_meter(first)
     page.set_viewport_size({"width": 1100, "height": 850})
     page.locator("#start").dispatch_event("click")
     page.clock.fast_forward(6010)
