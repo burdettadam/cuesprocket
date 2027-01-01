@@ -68,7 +68,14 @@ impl LinuxRadio {
         if self.socket.is_some() {
             return self.stop();
         }
-        HciSocket::open(self.index)?.set_advertising_enable(false)
+        let socket = HciSocket::open(self.index)?;
+        let op = opcode(OGF_LE_CTL, OCF_LE_SET_ADVERTISE_ENABLE);
+        let status = socket.command_response(op, &[0])?;
+        confirm_shutdown(op, status, || {
+            // LE Set Advertising Parameters is disallowed during legacy advertising.
+            // Probe only after the former owner exits. Never enable transmission.
+            socket.set_advertising_parameters(Duration::from_millis(640), 3, false)
+        })
     }
 
     /// Reserve the dedicated advertising adapter. Never touch the audio controller.
@@ -434,6 +441,26 @@ fn command_status(packet: &[u8], expected_opcode: u16) -> Option<u8> {
         }
         _event => None,
     }
+}
+
+fn confirm_shutdown(
+    op: u16,
+    status: u8,
+    probe: impl FnOnce() -> HardwareResult<()>,
+) -> HardwareResult<()> {
+    if op == 0x200a && status == 0x0c {
+        return probe();
+    }
+    check_status(op, status, false)
+}
+
+#[test]
+fn redundant_shutdown_requires_independent_idle_confirmation() {
+    assert!(confirm_shutdown(0x200a, 0, || panic!()).is_ok());
+    assert!(confirm_shutdown(0x200a, 0x0c, || Ok(())).is_ok());
+    assert!(confirm_shutdown(0x200a, 0x0c, || check_status(0x2006, 0x0c, false)).is_err());
+    assert!(confirm_shutdown(0x200a, 1, || panic!()).is_err());
+    assert!(confirm_shutdown(0x2006, 0x0c, || panic!()).is_err());
 }
 
 fn check_status(op: u16, status: u8, initial_disable: bool) -> HardwareResult<()> {
