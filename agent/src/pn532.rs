@@ -14,11 +14,23 @@ const PN532_INIT_TIMEOUT_RETRY_LIMIT: u8 = 3;
 // written immediately before the first PN532 frame.
 const PN532_HSU_WAKEUP: [u8; 5] = [0x55, 0x55, 0x00, 0x00, 0x00];
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ReaderStats {
+    pub polls: u64,
+    pub timeouts: u64,
+    pub corrupt: u64,
+    pub stale: u64,
+    pub reinitializations: u64,
+    pub targets: u64,
+}
+
 pub struct Pn532Scanner<P> {
     port: P,
     reader_name: String,
     present_clear_ms: i64,
     same_tag_rescan_ms: i64,
+    stats: ReaderStats,
+    failures: u8,
     initialized: bool,
     inline_wakeup_pending: bool,
     init_timeout_count: u8,
@@ -76,6 +88,8 @@ where
             reader_name,
             present_clear_ms: present_clear_ms.max(0),
             same_tag_rescan_ms: same_tag_rescan_ms.max(0),
+            stats: ReaderStats::default(),
+            failures: 0,
             initialized: false,
             inline_wakeup_pending: true,
             init_timeout_count: 0,
@@ -83,6 +97,10 @@ where
             present_last_seen_mono_ms: None,
             present_missing_since_mono_ms: None,
         }
+    }
+
+    pub fn stats(&self) -> ReaderStats {
+        self.stats
     }
 
     fn ensure_initialized(&mut self) -> HardwareResult<()> {
@@ -94,6 +112,9 @@ where
         let response = self.send_command(0x14, &[0x01])?;
         match response.first().copied() {
             None | Some(0x00) => {
+                // RFConfiguration MaxRetries. Keep ATR and PSL defaults and
+                // perform one passive activation per host poll (no retries).
+                self.send_command(0x32, &[0x05, 0xFF, 0x01, 0x00])?;
                 self.initialized = true;
                 Ok(())
             }
@@ -139,6 +160,15 @@ where
         let response = loop {
             match read_pn532_frame(&mut input) {
                 Ok(Pn532Frame::Ack) => continue,
+                // Drain late replies to other reader commands within the same
+                // byte/time budget. Never interpret them as a tag or absence.
+                Ok(Pn532Frame::Data(bytes))
+                    if bytes.first() == Some(&PN532_DEVICE_TFI)
+                        && matches!(bytes.get(1), Some(0x15 | 0x33 | 0x4B))
+                        && bytes[1] != command.wrapping_add(1) =>
+                {
+                    self.stats.stale += 1;
+                }
                 Ok(Pn532Frame::Data(bytes)) => break bytes,
                 Err(e)
                     if command == 0x14
@@ -168,24 +198,28 @@ where
     }
 
     fn poll_target(&mut self) -> HardwareResult<Option<Pn532Target>> {
-        match self.send_command(0x4A, &[0x01, 0x00]) {
-            Ok(response) => match parse_in_list_passive_target_response(&response) {
-                Ok(target) => Ok(target),
-                Err(error) if is_pn532_transient_poll_error(&error) => {
-                    self.initialized = false;
-                    self.inline_wakeup_pending = true;
-                    Ok(None)
-                }
-                Err(error) => Err(error),
-            },
-            Err(error) if is_pn532_poll_timeout(&error) => Ok(None),
-            Err(error) if is_pn532_transient_poll_error(&error) => {
-                self.initialized = false;
-                self.inline_wakeup_pending = true;
-                Ok(None)
-            }
-            Err(error) => Err(error),
+        self.stats.polls += 1;
+        let response = self.send_command(0x4A, &[0x01, 0x00])?;
+        parse_in_list_passive_target_response(&response)
+    }
+
+    fn recover(&mut self, error: HardwareError) -> HardwareResult<Option<BandScan>> {
+        if is_pn532_poll_timeout(&error) {
+            self.stats.timeouts += 1;
+        } else if is_pn532_transient_poll_error(&error) {
+            self.stats.corrupt += 1;
+        } else {
+            return Err(error);
         }
+        self.present_missing_since_mono_ms = None;
+        self.failures += 1;
+        if self.failures >= 3 {
+            self.initialized = false;
+            self.inline_wakeup_pending = true;
+            self.stats.reinitializations += 1;
+            self.failures = 0;
+        }
+        Ok(None)
     }
 
     fn note_no_target(&mut self, now_mono_ms: i64) {
@@ -281,7 +315,13 @@ where
 
     fn poll_scan(&mut self, now_mono_ms: i64) -> HardwareResult<Option<BandScan>> {
         if let Err(error) = self.ensure_initialized() {
-            if is_pn532_poll_timeout(&error) {
+            if is_pn532_poll_timeout(&error) || is_pn532_transient_poll_error(&error) {
+                self.inline_wakeup_pending = true;
+                if is_pn532_poll_timeout(&error) {
+                    self.stats.timeouts += 1;
+                } else {
+                    self.stats.corrupt += 1;
+                }
                 self.init_timeout_count = self.init_timeout_count.saturating_add(1);
                 if self.init_timeout_count >= PN532_INIT_TIMEOUT_RETRY_LIMIT {
                     self.init_timeout_count = 0;
@@ -293,21 +333,21 @@ where
                 return Ok(None);
             }
 
-            if is_pn532_transient_poll_error(&error) {
-                self.initialized = false;
-                self.inline_wakeup_pending = true;
-                return Ok(None);
-            }
-
             return Err(error);
         }
         self.init_timeout_count = 0;
 
-        let Some(target) = self.poll_target()? else {
+        let result = match self.poll_target() {
+            Ok(reply) => reply,
+            Err(error) => return self.recover(error),
+        };
+        self.failures = 0;
+        let Some(target) = result else {
             self.note_no_target(now_mono_ms);
             return Ok(None);
         };
 
+        self.stats.targets += 1;
         let uid_hash = sha256_hex_upper(&target.uid);
         if !self.should_emit_scan(now_mono_ms, &uid_hash) {
             self.note_target(now_mono_ms, uid_hash);
@@ -340,7 +380,7 @@ struct Pn532Target {
 }
 
 fn parse_in_list_passive_target_response(data: &[u8]) -> HardwareResult<Option<Pn532Target>> {
-    if data.is_empty() || data[0] == 0 {
+    if data == [0] {
         return Ok(None);
     }
 
@@ -624,8 +664,59 @@ mod tests {
     }
 
     #[test]
+    fn short_tap_survives_late_reply_and_transport_loss_does_not_rearm() {
+        let tag = build_pn532_frame(&[PN532_DEVICE_TFI, 0x4B, 1, 1, 0x44, 0, 0x20, 4, 1, 2, 3, 4]);
+        let idle = build_pn532_frame(&[PN532_DEVICE_TFI, 0x4B, 0]);
+        let late = build_pn532_frame(&[PN532_DEVICE_TFI, 0x33]);
+        let reads = [init_replies(), late, tag.clone(), idle.clone()].concat();
+        let mut scanner = Pn532Scanner::new(
+            FakeSerial::with_timeout_after_reads(reads),
+            "test".into(),
+            200,
+        );
+        assert!(scanner.poll_scan(0).unwrap().is_some());
+        assert!(scanner.poll_scan(30).unwrap().is_none());
+        assert!(scanner.poll_scan(300).unwrap().is_none());
+        scanner
+            .port
+            .reads
+            .get_mut()
+            .extend([tag.clone(), idle.clone(), idle, tag].concat());
+        assert!(scanner.poll_scan(340).unwrap().is_none());
+        assert!(scanner.poll_scan(380).unwrap().is_none());
+        assert!(scanner.poll_scan(620).unwrap().is_none());
+        assert!(scanner.poll_scan(650).unwrap().is_some());
+        assert_eq!(scanner.stats().stale, 1);
+        assert_eq!(scanner.stats().timeouts, 1);
+        assert_eq!(scanner.stats().targets, 3);
+    }
+    #[test]
+    fn bounded_configuration_is_sent_once() {
+        let idle = build_pn532_frame(&[PN532_DEVICE_TFI, 0x4B, 0]);
+        let reads = [init_replies(), idle.clone(), idle].concat();
+        let mut scanner = Pn532Scanner::new(
+            FakeSerial::with_timeout_after_reads(reads),
+            "test".into(),
+            200,
+        );
+        for n in 0..5 {
+            assert!(scanner.poll_scan(n * 30).unwrap().is_none());
+        }
+        assert_eq!(scanner.stats().timeouts, 3);
+        assert_eq!(scanner.stats().reinitializations, 1);
+        assert_eq!(scanner.stats().polls, 5);
+        assert!(!scanner.initialized);
+    }
+    fn init_replies() -> Vec<u8> {
+        [
+            build_pn532_frame(&[PN532_DEVICE_TFI, 0x15, 0]),
+            build_pn532_frame(&[PN532_DEVICE_TFI, 0x33]),
+        ]
+        .concat()
+    }
+    #[test]
     fn scanner_initializes_and_reads_iso14443a_uid_over_pn532_hsu() {
-        let sam_response = build_pn532_frame(&[PN532_DEVICE_TFI, 0x15, 0x00]);
+        let sam_response = init_replies();
         let scan_response = build_pn532_frame(&[
             PN532_DEVICE_TFI,
             0x4B,
@@ -678,13 +769,14 @@ mod tests {
 
         let mut expected_writes = PN532_HSU_WAKEUP.to_vec();
         expected_writes.extend(build_pn532_frame(&[PN532_HOST_TFI, 0x14, 0x01]));
+        expected_writes.extend(build_pn532_frame(&[PN532_HOST_TFI, 0x32, 5, 255, 1, 0]));
         expected_writes.extend(build_pn532_frame(&[PN532_HOST_TFI, 0x4A, 0x01, 0x00]));
         assert_eq!(scanner.port.writes, expected_writes);
     }
 
     #[test]
     fn scanner_treats_timeout_during_idle_poll_as_no_scan() {
-        let sam_response = build_pn532_frame(&[PN532_DEVICE_TFI, 0x15, 0x00]);
+        let sam_response = init_replies();
         let serial = FakeSerial::with_timeout_after_reads(
             PN532_ACK_FRAME.into_iter().chain(sam_response).collect(),
         );
@@ -695,7 +787,7 @@ mod tests {
 
     #[test]
     fn scanner_recovers_after_corrupted_idle_poll_frame_without_reconnect() {
-        let sam_response = build_pn532_frame(&[PN532_DEVICE_TFI, 0x15, 0x00]);
+        let sam_response = init_replies();
         let scan_payload = [
             PN532_DEVICE_TFI,
             0x4B,
@@ -718,11 +810,9 @@ mod tests {
         let serial = FakeSerial::with_reads(
             PN532_ACK_FRAME
                 .into_iter()
-                .chain(sam_response.clone())
+                .chain(sam_response)
                 .chain(PN532_ACK_FRAME)
                 .chain(corrupted_scan_response)
-                .chain(PN532_ACK_FRAME)
-                .chain(sam_response)
                 .chain(PN532_ACK_FRAME)
                 .chain(scan_response)
                 .collect(),
@@ -731,12 +821,14 @@ mod tests {
 
         assert_eq!(scanner.poll_scan(250).unwrap(), None);
         assert!(scanner.poll_scan(300).unwrap().is_some());
+        assert_eq!(scanner.stats().corrupt, 1);
+        assert_eq!(scanner.stats().reinitializations, 0);
     }
 
     #[test]
     fn scanner_recovers_after_stale_poll_response_during_initialization() {
         let stale_poll_response = build_pn532_frame(&[PN532_DEVICE_TFI, 0x4B, 0x00]);
-        let sam_response = build_pn532_frame(&[PN532_DEVICE_TFI, 0x15, 0x00]);
+        let sam_response = init_replies();
         let scan_response = build_pn532_frame(&[
             PN532_DEVICE_TFI,
             0x4B,
@@ -763,14 +855,13 @@ mod tests {
         );
         let mut scanner = Pn532Scanner::new(serial, "pn532_usb".to_string(), 1_000);
 
-        assert_eq!(scanner.poll_scan(250).unwrap(), None);
         assert!(scanner.poll_scan(300).unwrap().is_some());
+        assert_eq!(scanner.stats().stale, 1);
 
         let mut expected_writes = Vec::new();
         expected_writes.extend(PN532_HSU_WAKEUP);
         expected_writes.extend(build_pn532_frame(&[PN532_HOST_TFI, 0x14, 0x01]));
-        expected_writes.extend(PN532_HSU_WAKEUP);
-        expected_writes.extend(build_pn532_frame(&[PN532_HOST_TFI, 0x14, 0x01]));
+        expected_writes.extend(build_pn532_frame(&[PN532_HOST_TFI, 0x32, 5, 255, 1, 0]));
         expected_writes.extend(build_pn532_frame(&[PN532_HOST_TFI, 0x4A, 0x01, 0x00]));
         assert_eq!(scanner.port.writes, expected_writes);
     }
@@ -799,17 +890,14 @@ mod tests {
             }
         }
         let mut scanner = Pn532Scanner::new(
-            Slow(
-                false,
-                FakeSerial::with_reads(build_pn532_frame(&[PN532_DEVICE_TFI, 0x15, 0])),
-            ),
+            Slow(false, FakeSerial::with_reads(init_replies())),
             "test".into(),
             100,
         );
         scanner.ensure_initialized().unwrap();
         assert_eq!(
             scanner.port.1.writes.len(),
-            PN532_HSU_WAKEUP.len() + build_pn532_frame(&[PN532_HOST_TFI, 0x14, 1]).len()
+            PN532_HSU_WAKEUP.len() + build_pn532_frame(&[PN532_HOST_TFI, 0x14, 1]).len() + 13
         );
     }
     #[test]
@@ -836,7 +924,7 @@ mod tests {
 
     #[test]
     fn scanner_preserves_iso_dep_ats_bytes_when_present() {
-        let sam_response = build_pn532_frame(&[PN532_DEVICE_TFI, 0x15, 0x00]);
+        let sam_response = init_replies();
         let scan_response = build_pn532_frame(&[
             PN532_DEVICE_TFI,
             0x4B,
@@ -883,7 +971,7 @@ mod tests {
 
     #[test]
     fn scanner_debounces_repeated_uid_within_window() {
-        let sam_response = build_pn532_frame(&[PN532_DEVICE_TFI, 0x15, 0x00]);
+        let sam_response = init_replies();
         let scan_response = build_pn532_frame(&[
             PN532_DEVICE_TFI,
             0x4B,
@@ -916,7 +1004,7 @@ mod tests {
 
     #[test]
     fn scanner_does_not_reemit_held_uid_after_debounce_window() {
-        let sam_response = build_pn532_frame(&[PN532_DEVICE_TFI, 0x15, 0x00]);
+        let sam_response = init_replies();
         let scan_response = build_pn532_frame(&[
             PN532_DEVICE_TFI,
             0x4B,
@@ -956,7 +1044,7 @@ mod tests {
 
     #[test]
     fn scanner_rearms_uid_after_absence_and_debounce_window() {
-        let sam_response = build_pn532_frame(&[PN532_DEVICE_TFI, 0x15, 0x00]);
+        let sam_response = init_replies();
         let scan_response = build_pn532_frame(&[
             PN532_DEVICE_TFI,
             0x4B,
@@ -993,7 +1081,7 @@ mod tests {
 
     #[test]
     fn scanner_can_reemit_same_uid_after_short_rescan_window_before_present_clear() {
-        let sam_response = build_pn532_frame(&[PN532_DEVICE_TFI, 0x15, 0x00]);
+        let sam_response = init_replies();
         let scan_response = build_pn532_frame(&[
             PN532_DEVICE_TFI,
             0x4B,
@@ -1031,7 +1119,7 @@ mod tests {
 
     #[test]
     fn scanner_does_not_rearm_uid_after_a_brief_missing_read() {
-        let sam_response = build_pn532_frame(&[PN532_DEVICE_TFI, 0x15, 0x00]);
+        let sam_response = init_replies();
         let scan_response = build_pn532_frame(&[
             PN532_DEVICE_TFI,
             0x4B,
