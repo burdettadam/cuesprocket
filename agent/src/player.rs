@@ -1,5 +1,5 @@
 //! Fixed-rate RGB and power tracks for wire v2 receivers.
-use crate::wire::{encode, Command};
+use crate::wire::{encode_into, Command};
 use std::{
     io::{self, Read, Write},
     time::{Duration, Instant},
@@ -46,12 +46,21 @@ pub struct Stats {
     pub sent: u64,
     pub skipped: u64,
     pub max_reply: Duration,
-    pub late_frames: u64,
+    /// Exchanges taking longer than a frame period.
+    pub slow_replies: u64,
+    /// Timeline slots never successfully processed, excluding intentional stops.
+    pub missed_frames: u64,
+    pub exchange_errors: u64,
+    pub ack_timeouts: u64,
+    pub reopens: u64,
+    pub recovery_time: Duration,
 }
 pub struct Receiver {
     output: Output,
     seq: u16,
     previous: Vec<u8>,
+    frame: Vec<u8>,
+    ack: String,
     last: Option<Instant>,
     pub stats: Stats,
 }
@@ -60,7 +69,9 @@ impl Receiver {
         Self {
             output,
             seq: 0,
-            previous: vec![],
+            previous: Vec::with_capacity(456),
+            frame: Vec::with_capacity(464),
+            ack: String::with_capacity(16),
             last: None,
             stats: Stats::default(),
         }
@@ -79,14 +90,33 @@ impl Receiver {
         data: &[u8],
         op: Command,
     ) -> io::Result<()> {
+        let result = self.transact(port, data, op);
+        if let Err(e) = &result {
+            self.stats.exchange_errors += 1;
+            if e.kind() == io::ErrorKind::TimedOut {
+                self.stats.ack_timeouts += 1;
+            }
+        }
+        result
+    }
+    fn transact(
+        &mut self,
+        port: &mut (impl Read + Write),
+        data: &[u8],
+        op: Command,
+    ) -> io::Result<()> {
+        use std::fmt::Write as _;
         let seq = self.seq;
         self.seq = (seq + 1) % 16384;
-        let frame = encode(data, seq, op).ok_or_else(|| io::Error::other("invalid payload"))?;
-        let ack = format!("@2,{seq},{}", data.len());
+        encode_into(data, seq, op, &mut self.frame)
+            .ok_or_else(|| io::Error::other("invalid payload"))?;
+        self.ack.clear();
+        write!(self.ack, "@2,{seq},{}", data.len()).unwrap();
         let start = Instant::now();
-        port.write_all(&frame)?;
+        port.write_all(&self.frame)?;
         port.flush()?;
-        let mut line = Vec::with_capacity(32);
+        let mut line = [0u8; 64];
+        let mut len = 0;
         let mut bytes = [0; 128];
         while start.elapsed() < Duration::from_millis(100) {
             match port.read(&mut bytes) {
@@ -94,13 +124,14 @@ impl Receiver {
                 Ok(n) => {
                     for &c in &bytes[..n] {
                         if c == 10 {
-                            if line == ack.as_bytes() {
+                            if &line[..len] == self.ack.as_bytes() {
                                 self.stats.max_reply = self.stats.max_reply.max(start.elapsed());
                                 return Ok(());
                             }
-                            line.clear()
-                        } else if c != 13 && line.len() < 64 {
-                            line.push(c)
+                            len = 0
+                        } else if c != 13 && len < line.len() {
+                            line[len] = c;
+                            len += 1
                         }
                     }
                 }
@@ -124,13 +155,13 @@ impl Receiver {
     }
     pub fn blackout(&mut self, port: &mut (impl Read + Write)) -> io::Result<()> {
         self.last = None;
-        let dark = vec![0; self.width()];
+        let dark = &[0; 456][..self.width()];
         for _ in 0..2 {
-            if self.exchange(port, &dark, Command::Blackout).is_ok() {
+            if self.exchange(port, dark, Command::Blackout).is_ok() {
                 return Ok(());
             }
         }
-        self.exchange(port, &dark, Command::Blackout)
+        self.exchange(port, dark, Command::Blackout)
     }
     pub fn show(&mut self, port: &mut (impl Read + Write), row: &[u8]) -> io::Result<()> {
         if row.len() != STRIDE {
@@ -163,7 +194,7 @@ impl Receiver {
         self.last = Some(now);
         self.stats.sent += 1;
         if now.elapsed() > Duration::from_nanos(66_666_667) {
-            self.stats.late_frames += 1
+            self.stats.slow_replies += 1
         }
         Ok(())
     }
@@ -183,12 +214,15 @@ pub fn play<P: Read + Write>(
     mut reopen: impl FnMut() -> io::Result<P>,
     ready: impl FnOnce(),
 ) -> io::Result<(P, Receiver)> {
+    let mut next_slot = 0;
     let mut reset = false;
     let mut notify = Some(ready);
     link.stats = Stats::default();
     loop {
         let elapsed = epoch.elapsed();
         let Some(row) = track.frame(elapsed) else {
+            link.stats.missed_frames +=
+                (track.data.len() / STRIDE).saturating_sub(next_slot) as u64;
             break;
         };
         if !matches!(stop.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
@@ -197,6 +231,7 @@ pub fn play<P: Read + Write>(
         let wait = track.next(elapsed);
         let before = Instant::now();
         if let Err(err) = link.show(&mut port, row) {
+            let recovery = Instant::now();
             let dark = link.blackout(&mut port);
             if reset {
                 return Err(err);
@@ -204,12 +239,37 @@ pub fn play<P: Read + Write>(
             reset = true;
             if dark.is_err() {
                 drop(port);
+                link.stats.reopens += 1;
                 port = reopen()?;
-                std::thread::sleep(Duration::from_millis(2200));
-                link.blackout(&mut port)?;
+                let boot_started = Instant::now();
+                let boot = Duration::from_millis(2200);
+                let remaining = track.duration.saturating_sub(epoch.elapsed());
+                let cancelled = !matches!(
+                    stop.recv_timeout(boot.min(remaining)),
+                    Err(RecvTimeoutError::Timeout)
+                );
+                // Never acknowledge cancellation without a confirmed dark receiver.
+                let deadline = boot_started + boot;
+                if let Err(err) = link.blackout(&mut port) {
+                    // A booting board may discard early commands. Retain ownership until dark.
+                    if Instant::now() >= deadline {
+                        return Err(err);
+                    }
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                    link.blackout(&mut port)?;
+                }
+
+                if cancelled {
+                    link.stats.recovery_time += recovery.elapsed();
+                    return Ok((port, link));
+                }
             }
+            link.stats.recovery_time += recovery.elapsed();
             continue;
         }
+        let slot = (elapsed.as_nanos() * 15 / 1_000_000_000) as usize;
+        link.stats.missed_frames += slot.saturating_sub(next_slot) as u64;
+        next_slot = slot + 1;
         if let Some(f) = notify.take() {
             f()
         }
@@ -281,9 +341,11 @@ mod tests {
             }
             r.show(&mut p, &row).unwrap();
             assert_eq!(r.stats.skipped, 1);
+            assert_eq!(r.stats.missed_frames, 0);
             p.lost = 2;
             r.blackout(&mut p).unwrap();
             assert_eq!(p.out[p.out.len() - 7], 2);
+            assert_eq!(r.stats.exchange_errors, 2);
             p.lost = 3;
             assert!(r.blackout(&mut p).is_err());
         }

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.0-rc.6
+
+- Stop playback during receiver startup and verify blackout before returning the port.
+- Replace late_frames with slow_replies and missed_frames to distinguish slow exchanges from missed timeline slots and suppressed duplicates.
+- Reuse wire and acknowledgment buffers, and count exchange errors, acknowledgment timeouts, reopens and recovery time.
+
+## 0.2.0-rc.5
+
+- Play fixed-rate tracks on an absolute Rust clock with bounded receiver recovery and independent idle verification.
+
+## 0.2.0-rc.4
+
+- Add output ownership, bounded radio sequences, playlist rotation and audio latency compensation. Graph v1 and wire v2 stay unchanged.
+
 ## 0.2.0-rc.3
 
 - Select isolate, abort, reconnect or supervisor restart on receiver failure. Graph v1 and wire v2 remain unchanged.

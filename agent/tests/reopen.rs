@@ -61,6 +61,9 @@ fn reopen_confirms_dark_then_skips_elapsed_frames() {
     )
     .unwrap();
     assert_eq!(opens, 1);
+    assert_eq!(link.stats.reopens, 1);
+    assert!(link.stats.missed_frames >= 33);
+    assert_eq!(link.stats.exchange_errors, 4);
     assert_eq!(link.stats.sent, 1);
     assert_eq!(port.writes, [(2, 0), (1, 40), (2, 0)]);
 }
@@ -86,6 +89,11 @@ fn stop_during_reopen_and_expiry_never_relight() {
         )
         .unwrap();
         assert!(opened);
+        if cancel {
+            assert!(link.stats.recovery_time.as_millis() < 1500)
+        } else {
+            assert_eq!(link.stats.missed_frames, 15)
+        }
         assert_eq!(link.stats.sent, 0);
         assert!(!port.writes.is_empty());
         assert!(port.writes.iter().all(|&v| v == (2, 0)));
