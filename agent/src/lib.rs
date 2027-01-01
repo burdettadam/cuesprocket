@@ -10,6 +10,7 @@ pub mod catalog;
 pub mod clock_sync;
 #[cfg(feature = "ble")]
 pub mod magicband;
+pub mod player;
 #[cfg(feature = "rfid")]
 pub mod pn532;
 pub mod runtime;
