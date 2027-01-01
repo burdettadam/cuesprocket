@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-rc.7
+
+- Plan adaptive lossless RGB packets when loading tracks. Wire v2 keeps raw packets when packing would not help.
+- Add playback limits, reply percentiles and transfer totals. Move scheduled commands instead of cloning their parameters.
+- Bound output queues and controller waits, report terminal radio outcomes, and tolerate delayed reader initialization.
+
 ## 0.2.0-rc.6
 
 - Stop playback during receiver startup and verify blackout before returning the port.

@@ -133,17 +133,23 @@ where
             deadline: std::time::Instant::now() + Duration::from_millis(500),
             remaining: 1024,
         };
-        let first_frame = read_pn532_frame(&mut input)?;
-        let response = match first_frame {
-            Pn532Frame::Ack => loop {
-                match read_pn532_frame(&mut input)? {
-                    Pn532Frame::Ack => continue,
-                    Pn532Frame::Data(payload) => break payload,
+        // A slow wake-up can straddle several serial reads. Do not resend
+        // SAMConfiguration while its acknowledgement is still in flight.
+        let started = std::time::Instant::now();
+        let response = loop {
+            match read_pn532_frame(&mut input) {
+                Ok(Pn532Frame::Ack) => continue,
+                Ok(Pn532Frame::Data(bytes)) => break bytes,
+                Err(e)
+                    if command == 0x14
+                        && is_pn532_poll_timeout(&e)
+                        && started.elapsed() < Duration::from_millis(120) =>
+                {
+                    thread::sleep(Duration::from_millis(2))
                 }
-            },
-            Pn532Frame::Data(payload) => payload,
+                Err(e) => return Err(e),
+            }
         };
-
         if response.len() < 2 {
             return Err(HardwareError::Driver(
                 "PN532 response payload was too short".to_string(),
@@ -769,6 +775,43 @@ mod tests {
         assert_eq!(scanner.port.writes, expected_writes);
     }
 
+    #[test]
+    fn delayed_wake_does_not_repeat_sam() {
+        struct Slow(bool, FakeSerial);
+        impl Read for Slow {
+            fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+                if !self.0 {
+                    self.0 = true;
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "timed out",
+                    ));
+                }
+                self.1.read(b)
+            }
+        }
+        impl Write for Slow {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.1.write(b)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut scanner = Pn532Scanner::new(
+            Slow(
+                false,
+                FakeSerial::with_reads(build_pn532_frame(&[PN532_DEVICE_TFI, 0x15, 0])),
+            ),
+            "test".into(),
+            100,
+        );
+        scanner.ensure_initialized().unwrap();
+        assert_eq!(
+            scanner.port.1.writes.len(),
+            PN532_HSU_WAKEUP.len() + build_pn532_frame(&[PN532_HOST_TFI, 0x14, 1]).len()
+        );
+    }
     #[test]
     fn scanner_reconnects_after_repeated_initialization_timeouts() {
         let serial = FakeSerial::with_timeout_after_reads(Vec::new());

@@ -204,3 +204,82 @@ mod replay {
         }
     }
 }
+/// A stop supersedes all queued work. Only the newest subsequent update survives.
+pub struct OutputQueue<T> {
+    state: std::sync::Mutex<(Option<T>, Option<T>, bool)>,
+    wake: std::sync::Condvar,
+    capacity: usize,
+}
+pub enum Pending<T> {
+    Work(T, usize),
+    Refresh,
+    Closed,
+}
+impl<T> OutputQueue<T> {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            state: std::sync::Mutex::new((None, None, false)),
+            wake: std::sync::Condvar::new(),
+            capacity: capacity.clamp(1, 2),
+        }
+    }
+    pub fn submit(&self, job: T, stop: bool) -> Option<(usize, usize)> {
+        let mut q = self.state.lock().unwrap();
+        if q.2 || (!stop && self.capacity == 1 && q.0.is_some()) {
+            return None;
+        }
+        let before = usize::from(q.0.is_some()) + usize::from(q.1.is_some());
+        if stop {
+            q.0 = Some(job);
+            q.1 = None;
+        } else {
+            q.1 = Some(job);
+        }
+        let n = usize::from(q.0.is_some()) + usize::from(q.1.is_some());
+        self.wake.notify_one();
+        Some((n, before + 1 - n))
+    }
+    pub fn next(&self, refresh: bool) -> Pending<T> {
+        let mut q = self.state.lock().unwrap();
+        loop {
+            if q.2 {
+                return Pending::Closed;
+            }
+            if let Some(v) = q.0.take() {
+                return Pending::Work(v, usize::from(q.1.is_some()));
+            }
+            if let Some(v) = q.1.take() {
+                return Pending::Work(v, 0);
+            }
+            if refresh {
+                let (result, timeout) = self
+                    .wake
+                    .wait_timeout(q, std::time::Duration::from_millis(50))
+                    .unwrap();
+                q = result;
+                if timeout.timed_out() && !q.2 && q.0.is_none() && q.1.is_none() {
+                    return Pending::Refresh;
+                }
+            } else {
+                q = self.wake.wait(q).unwrap();
+            }
+        }
+    }
+    pub fn close(&self) {
+        *self.state.lock().unwrap() = (None, None, true);
+        self.wake.notify_all();
+    }
+}
+#[test]
+fn stop_supersedes_pending() {
+    let q = OutputQueue::new(2);
+    q.submit(1, false);
+    for i in 0..1000 {
+        assert_eq!(q.submit(i, true), Some((1, 1)));
+    }
+    q.submit(2, false);
+    assert!(matches!(q.next(false), Pending::Work(999, 1)));
+    q.close();
+    assert!(matches!(q.next(false), Pending::Closed));
+    assert!(q.submit(1, false).is_none());
+}

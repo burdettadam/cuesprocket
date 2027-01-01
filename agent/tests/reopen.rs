@@ -18,10 +18,13 @@ impl Read for Board {
 }
 impl Write for Board {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        if self.silent {
+            return Ok(b.len());
+        }
         assert_eq!(b.len(), 9);
         self.writes.push((b[2], b[1]));
         let seq = u16::from(b[3]) * 128 + u16::from(b[4]);
-        if !self.silent {
+        {
             self.reply = Cursor::new(format!("@2,0,1\r\n@2,{seq},1\r\n").into_bytes());
         }
         Ok(b.len())
@@ -117,4 +120,24 @@ fn silent_replacement_is_a_hard_failure() {
     );
     assert!(result.is_err());
     assert_eq!(opens, 1);
+}
+#[test]
+fn concurrent_outputs_fail_closed_independently() {
+    std::thread::scope(|scope| {
+        for role in [Output::Rgb, Output::Power] {
+            scope.spawn(move || {
+                let (_tx, rx) = mpsc::channel();
+                let result = play(
+                    silent(),
+                    Receiver::new(role),
+                    track(1),
+                    Instant::now(),
+                    rx,
+                    || Err(io::Error::other("unplugged")),
+                    || panic!("false readiness"),
+                );
+                assert!(result.is_err());
+            });
+        }
+    });
 }

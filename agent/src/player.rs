@@ -1,5 +1,5 @@
 //! Fixed-rate RGB and power tracks for wire v2 receivers.
-use crate::wire::{encode_into, Command};
+use crate::wire::{encode_planned, plan, Command};
 use std::{
     io::{self, Read, Write},
     time::{Duration, Instant},
@@ -10,8 +10,38 @@ pub enum Output {
     Rgb,
     Power,
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Playback {
+    pub slot: std::num::NonZeroU8,
+    pub output: Output,
+    pub epoch: Instant,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub missed: u64,
+    pub errors: u64,
+    pub p99_us: u64,
+}
+impl Limits {
+    pub fn accepts(&self, s: &Stats) -> bool {
+        s.blackout_confirmed
+            && s.sent > 0
+            && s.missed_frames <= self.missed
+            && s.exchange_errors <= self.errors
+            && s.reply_us[2] <= self.p99_us
+    }
+}
+impl Stats {
+    pub fn fps(&self) -> f64 {
+        self.sent as f64 * 1000.0 / self.elapsed_ms.max(1) as f64
+    }
+    pub fn saved_bytes(&self) -> u64 {
+        self.raw_bytes.saturating_sub(self.wire_bytes)
+    }
+}
 pub struct Track {
     data: Vec<u8>,
+    widths: Vec<u8>,
     duration: Duration,
 }
 impl Track {
@@ -22,8 +52,13 @@ impl Track {
                 "invalid track length",
             ));
         }
+        let widths = data
+            .chunks_exact(STRIDE)
+            .map(|row| plan(&scaled(row)))
+            .collect();
         Ok(Self {
             data,
+            widths,
             duration: Duration::from_millis(ms),
         })
     }
@@ -44,6 +79,12 @@ impl Track {
 #[derive(Default, Debug, Copy, Clone)]
 pub struct Stats {
     pub sent: u64,
+    pub wire_bytes: u64,
+    pub raw_bytes: u64,
+    pub packed: u64,
+    pub reply_us: [u64; 3],
+    pub elapsed_ms: u64,
+    pub blackout_confirmed: bool,
     pub skipped: u64,
     pub max_reply: Duration,
     /// Exchanges taking longer than a frame period.
@@ -55,7 +96,17 @@ pub struct Stats {
     pub reopens: u64,
     pub recovery_time: Duration,
 }
+fn scaled(row: &[u8]) -> [u8; 456] {
+    let mut buf = [0; 456];
+    for (x, &v) in buf.iter_mut().zip(row) {
+        let y = u16::from(v) * 3;
+        *x = ((y + 3 + ((y >> 3) & 1)) >> 3) as u8;
+    }
+    buf
+}
 pub struct Receiver {
+    width_plan: u8,
+    replies: Vec<u64>,
     output: Output,
     seq: u16,
     previous: Vec<u8>,
@@ -69,11 +120,35 @@ impl Receiver {
         Self {
             output,
             seq: 0,
+            width_plan: 0,
+            replies: Vec::new(),
             previous: Vec::with_capacity(456),
             frame: Vec::with_capacity(464),
             ack: String::with_capacity(16),
             last: None,
             stats: Stats::default(),
+        }
+    }
+    pub fn start(
+        &mut self,
+        port: &mut (impl Read + Write),
+        track: &Track,
+        at: Duration,
+    ) -> io::Result<()> {
+        let row = track.frame(at).ok_or(io::ErrorKind::InvalidInput)?;
+        self.show_planned(
+            port,
+            row,
+            track.widths[(at.as_nanos() * 15 / 1_000_000_000) as usize],
+        )
+    }
+    fn finish(&mut self, start: Instant) {
+        self.stats.elapsed_ms = start.elapsed().as_millis() as u64;
+        self.stats.blackout_confirmed = true;
+        self.replies.sort_unstable();
+        let n = self.replies.len();
+        if n > 0 {
+            self.stats.reply_us = [50, 95, 99].map(|p| self.replies[(n * p).div_ceil(100) - 1]);
         }
     }
     fn width(&self) -> usize {
@@ -108,8 +183,18 @@ impl Receiver {
         use std::fmt::Write as _;
         let seq = self.seq;
         self.seq = (seq + 1) % 16384;
-        encode_into(data, seq, op, &mut self.frame)
-            .ok_or_else(|| io::Error::other("invalid payload"))?;
+        encode_planned(
+            data,
+            seq,
+            op,
+            &mut self.frame,
+            if op == Command::Blackout {
+                0
+            } else {
+                self.width_plan
+            },
+        )
+        .ok_or_else(|| io::Error::other("invalid payload"))?;
         self.ack.clear();
         write!(self.ack, "@2,{seq},{}", data.len()).unwrap();
         let start = Instant::now();
@@ -164,18 +249,22 @@ impl Receiver {
         self.exchange(port, dark, Command::Blackout)
     }
     pub fn show(&mut self, port: &mut (impl Read + Write), row: &[u8]) -> io::Result<()> {
+        self.show_planned(port, row, 0)
+    }
+    fn show_planned(
+        &mut self,
+        port: &mut (impl Read + Write),
+        row: &[u8],
+        width: u8,
+    ) -> io::Result<()> {
+        self.width_plan = if self.output == Output::Rgb { width } else { 0 };
         if row.len() != STRIDE {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let mut buf = [0; 456];
         match self.output {
             Output::Power => buf[0] = row[456] >> 1,
-            Output::Rgb => {
-                for (x, &v) in buf.iter_mut().zip(row) {
-                    let y = u16::from(v) * 3;
-                    *x = ((y + 3 + ((y >> 3) & 1)) >> 3) as u8
-                }
-            }
+            Output::Rgb => buf = scaled(row),
         }
         let data = &buf[..self.width()];
         let now = Instant::now();
@@ -193,6 +282,12 @@ impl Receiver {
         self.previous.extend_from_slice(data);
         self.last = Some(now);
         self.stats.sent += 1;
+        self.stats.wire_bytes += self.frame.len() as u64;
+        self.stats.raw_bytes += (data.len() + 8) as u64;
+        self.stats.packed += u64::from(self.frame.len() < data.len() + 8);
+        if self.replies.len() < 9000 {
+            self.replies.push(now.elapsed().as_micros() as u64);
+        }
         if now.elapsed() > Duration::from_nanos(66_666_667) {
             self.stats.slow_replies += 1
         }
@@ -218,9 +313,11 @@ pub fn play<P: Read + Write>(
     let mut reset = false;
     let mut notify = Some(ready);
     link.stats = Stats::default();
+    link.replies.clear();
+    link.replies.reserve(track.widths.len());
     loop {
         let elapsed = epoch.elapsed();
-        let Some(row) = track.frame(elapsed) else {
+        if elapsed >= track.duration {
             link.stats.missed_frames +=
                 (track.data.len() / STRIDE).saturating_sub(next_slot) as u64;
             break;
@@ -230,7 +327,7 @@ pub fn play<P: Read + Write>(
         }
         let wait = track.next(elapsed);
         let before = Instant::now();
-        if let Err(err) = link.show(&mut port, row) {
+        if let Err(err) = link.start(&mut port, &track, elapsed) {
             let recovery = Instant::now();
             let dark = link.blackout(&mut port);
             if reset {
@@ -255,12 +352,23 @@ pub fn play<P: Read + Write>(
                     if Instant::now() >= deadline {
                         return Err(err);
                     }
-                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-                    link.blackout(&mut port)?;
+                    loop {
+                        std::thread::sleep(
+                            deadline
+                                .saturating_duration_since(Instant::now())
+                                .min(Duration::from_millis(75)),
+                        );
+                        match link.blackout(&mut port) {
+                            Ok(()) => break,
+                            Err(e) if Instant::now() >= deadline => return Err(e),
+                            Err(_) => {}
+                        }
+                    }
                 }
 
                 if cancelled {
                     link.stats.recovery_time += recovery.elapsed();
+                    link.finish(epoch);
                     return Ok((port, link));
                 }
             }
@@ -281,6 +389,7 @@ pub fn play<P: Read + Write>(
         }
     }
     link.blackout(&mut port)?;
+    link.finish(epoch);
     Ok((port, link))
 }
 #[cfg(test)]
@@ -304,7 +413,7 @@ mod tests {
             let seq = b[n - 6] as usize * 128 + b[n - 5] as usize;
             let mut line = String::from("@2,999,1\r\n");
             if self.lost == 0 {
-                line += &format!("@2,{seq},{}\r\n", n - 8)
+                line += &format!("@2,{seq},{}\r\n", if b[1] > 127 { 456 } else { n - 8 })
             } else {
                 self.lost -= 1
             }

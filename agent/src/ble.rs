@@ -77,7 +77,15 @@ struct Worker {
     thread: JoinHandle<()>,
 }
 
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Outcomes {
+    pub started: u64,
+    pub completed: u64,
+    pub cancelled: u64,
+    pub failed: u64,
+}
 pub struct Broadcaster<R: Radio> {
+    outcomes: Arc<Mutex<Outcomes>>,
     radio: Arc<Mutex<R>>,
     lease: Option<Lease>,
     worker: Option<Worker>,
@@ -89,11 +97,15 @@ impl<R: Radio> Broadcaster<R> {
         Self {
             radio: Arc::new(Mutex::new(radio)),
             lease: None,
+            outcomes: Default::default(),
             worker: None,
             failed: false,
         }
     }
 
+    pub fn outcomes(&self) -> Outcomes {
+        *self.outcomes.lock().unwrap()
+    }
     pub fn status(&self) -> &'static str {
         if self.failed {
             return "failed";
@@ -163,6 +175,7 @@ impl<R: Radio> Broadcaster<R> {
                 .map_err(|_| invalid("could not start BLE worker"))?;
             self.worker = Some(Worker { jobs, thread });
         }
+        let counts = self.outcomes.clone();
         let (cancel, rx) = mpsc::channel();
         let (done, finished) = mpsc::channel();
         let radio = self.radio.clone();
@@ -171,10 +184,12 @@ impl<R: Radio> Broadcaster<R> {
             .lock()
             .map_err(|_| invalid("BLE worker failed"))?;
         if let Err(err) = device.start(&ad) {
+            counts.lock().unwrap().failed += 1;
             self.failed = true;
             let _ = device.stop();
             return Err(err);
         }
+        counts.lock().unwrap().started += 1;
         let stopped = Arc::new(OnceLock::new());
         let outcome = stopped.clone();
         let deadline = std::time::Instant::now() + Duration::from_millis(duration_ms);
@@ -182,9 +197,15 @@ impl<R: Radio> Broadcaster<R> {
             let mut previous = ad;
             let mut end = deadline;
             let mut failure = None;
-            while let Err(mpsc::RecvTimeoutError::Timeout) =
-                rx.recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
-            {
+            let mut cancelled = false;
+            loop {
+                if !matches!(
+                    rx.recv_timeout(end.saturating_duration_since(std::time::Instant::now())),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    cancelled = true;
+                    break;
+                }
                 let Some((next, ms)) = steps.next() else {
                     break;
                 };
@@ -194,6 +215,7 @@ impl<R: Radio> Broadcaster<R> {
                 }
                 let mut radio = radio.lock().map_err(|_| invalid("BLE worker failed"))?;
                 if rx.try_recv().is_ok() {
+                    cancelled = true;
                     break;
                 }
                 if let Err(err) = radio.replace(&previous, &next) {
@@ -207,6 +229,16 @@ impl<R: Radio> Broadcaster<R> {
                 .map_err(|_| invalid("BLE worker failed"))?
                 .stop();
             let result = failure.map_or(result, Err);
+            {
+                let mut c = counts.lock().unwrap();
+                if result.is_err() {
+                    c.failed += 1;
+                } else if cancelled {
+                    c.cancelled += 1;
+                } else {
+                    c.completed += 1;
+                }
+            }
             let _ = outcome.set(result.is_ok());
             result
         };
@@ -216,7 +248,10 @@ impl<R: Radio> Broadcaster<R> {
         self.worker.as_ref().unwrap().jobs.send(job).map_err(|_| {
             self.failed = true;
             let _ = device.stop();
-            invalid("could not schedule BLE cleanup")
+            {
+                self.outcomes.lock().unwrap().failed += 1;
+                invalid("could not schedule BLE cleanup")
+            }
         })?;
         self.lease = Some(Lease {
             cancel,
@@ -299,6 +334,31 @@ mod tests {
         assert_eq!(rx.iter().collect::<Vec<_>>(), [true, false, true, false]);
     }
     #[test]
+    fn asynchronous_replace_failure_is_not_completion() {
+        struct Broken;
+        impl Radio for Broken {
+            fn start(&mut self, _: &Advertisement) -> HardwareResult<()> {
+                Ok(())
+            }
+            fn stop(&mut self) -> HardwareResult<()> {
+                Ok(())
+            }
+            fn replace(&mut self, _: &Advertisement, _: &Advertisement) -> HardwareResult<()> {
+                Err(invalid("lost adapter"))
+            }
+        }
+        let mut r = Broadcaster::new(Broken);
+        let a = Advertisement::manufacturer(1, &[1], 100).unwrap();
+        r.sequence(vec![(a.clone(), 10), (a, 2000)]).unwrap();
+        let start = std::time::Instant::now();
+        while r.status() == "advertising" && start.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(r.outcomes().failed, 1);
+        assert_eq!(r.outcomes().completed, 0);
+        assert!(r.stop().is_err());
+    }
+    #[test]
     fn cleanup_failure_blocks_replacement() {
         struct Broken;
         impl Radio for Broken {
@@ -314,6 +374,7 @@ mod tests {
         radio.broadcast(&ad, 1000).unwrap();
         assert!(radio.broadcast(&ad, 1000).is_err());
         assert_eq!(radio.status(), "failed");
+        assert_eq!(radio.outcomes().failed, 1);
         assert!(radio.broadcast(&ad, 1000).is_err());
     }
     #[test]

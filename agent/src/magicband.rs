@@ -291,7 +291,8 @@ impl<R: Radio> BandEffectEmitter for MagicBand<R> {
     }
 
     fn health_snapshot(&self) -> Value {
-        json!({"transport":"ble", "status":self.sender.status(), "delivery_confirmed":false})
+        let c = self.sender.outcomes();
+        json!({"transport":"ble", "status":self.sender.status(), "delivery_confirmed":false,"started":c.started,"completed":c.completed,"cancelled":c.cancelled,"failed":c.failed})
     }
 }
 

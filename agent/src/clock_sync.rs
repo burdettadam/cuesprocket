@@ -75,26 +75,28 @@ impl RollingClock {
 
         let (last, latest) = self.samples.back()?;
         let age = |time| now.saturating_duration_since(time).as_millis();
-        let mut best_samples: Vec<_> = self
+        let mut best = [*latest; 5];
+        let mut n = 0;
+        for (_, v) in self
             .samples
             .iter()
             .rev()
-            .filter(|(time, _)| age(*time) <= 10_000)
-            .map(|(_, sample)| *sample)
-            .collect();
-        // Keep a diagnostic estimate during outages, but never reuse it after recovery.
-        if best_samples.is_empty() {
-            best_samples.push(*latest);
+            .filter(|(time, _)| age(*time) <= 10000)
+        {
+            let at = best[..n].partition_point(|x| x.rtt_ms.total_cmp(&v.rtt_ms).is_le());
+            if at < 5 {
+                best.copy_within(at..n.min(4), at + 1);
+                best[at] = *v;
+                n = (n + 1).min(5);
+            }
         }
-        best_samples.sort_by(|left, right| left.rtt_ms.total_cmp(&right.rtt_ms));
-        best_samples.truncate(5);
-
-        let offsets: Vec<_> = best_samples.iter().map(|sample| sample.offset_ms).collect();
-        let rtts: Vec<_> = best_samples.iter().map(|sample| sample.rtt_ms).collect();
-        let offset_ms = median(offsets);
-        let median_rtt_ms = median(rtts);
-        let jitter_ms = standard_deviation(best_samples.iter().map(|sample| sample.offset_ms))
-            .max((latest.offset_ms - offset_ms).abs());
+        let n = n.max(1);
+        let mut offsets = best.map(|x| x.offset_ms);
+        let mut rtts = best.map(|x| x.rtt_ms);
+        let jitter_ms = standard_deviation(&offsets[..n]);
+        let offset_ms = median(&mut offsets[..n]);
+        let median_rtt_ms = median(&mut rtts[..n]);
+        let jitter_ms = jitter_ms.max((latest.offset_ms - offset_ms).abs());
 
         Some(ClockSnapshot {
             offset_ms,
@@ -143,7 +145,7 @@ pub fn classify_clock(median_rtt_ms: f64, jitter_ms: f64, sample_age_ms: u64) ->
     }
 }
 
-fn median(mut values: Vec<f64>) -> f64 {
+fn median(values: &mut [f64]) -> f64 {
     values.sort_by(f64::total_cmp);
     let midpoint = values.len() / 2;
 
@@ -154,8 +156,7 @@ fn median(mut values: Vec<f64>) -> f64 {
     }
 }
 
-fn standard_deviation(values: impl Iterator<Item = f64>) -> f64 {
-    let values: Vec<_> = values.collect();
+fn standard_deviation(values: &[f64]) -> f64 {
     let mean = values.iter().sum::<f64>() / values.len() as f64;
     let variance = values
         .iter()

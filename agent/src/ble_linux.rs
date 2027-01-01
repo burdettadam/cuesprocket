@@ -368,6 +368,15 @@ impl HciSocket {
                     "HCI response deadline expired".into(),
                 ));
             }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                continue;
+            }
+            self.set_timeout(
+                libc::SO_RCVTIMEO,
+                left.min(Duration::from_millis(300))
+                    .max(Duration::from_micros(1)),
+            )?;
             let read = unsafe {
                 libc::read(
                     self.fd,

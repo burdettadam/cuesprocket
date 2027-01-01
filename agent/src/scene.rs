@@ -158,6 +158,25 @@ pub fn queue_commands(
     now_mono_ms: i64,
     late_guard_ms: i64,
 ) -> Result<Vec<ScheduledCommand>, SceneScheduleError> {
+    schedule(scene, server_offset_ms, now_mono_ms, late_guard_ms)
+        .map(|start| time_commands(scene.commands.iter().cloned(), start))
+}
+/// Move the commands out on admission. Rejected scenes retain their commands.
+pub fn take_commands(
+    scene: &mut Scene,
+    server_offset_ms: f64,
+    now_mono_ms: i64,
+    late_guard_ms: i64,
+) -> Result<Vec<ScheduledCommand>, SceneScheduleError> {
+    let start = schedule(scene, server_offset_ms, now_mono_ms, late_guard_ms)?;
+    Ok(time_commands(scene.commands.drain(..), start))
+}
+fn schedule(
+    scene: &Scene,
+    server_offset_ms: f64,
+    now_mono_ms: i64,
+    late_guard_ms: i64,
+) -> Result<i64, SceneScheduleError> {
     let invalid = SceneScheduleError::InvalidTiming;
     let start = (scene.start_at_server_ms as f64 - server_offset_ms).round();
     if !((i64::MIN as f64)..-(i64::MIN as f64)).contains(&start)
@@ -183,10 +202,13 @@ pub fn queue_commands(
         });
     }
 
-    let mut scheduled_commands: Vec<_> = scene
-        .commands
-        .iter()
-        .cloned()
+    Ok(local_start_mono_ms)
+}
+fn time_commands(
+    commands: impl Iterator<Item = SceneCommand>,
+    local_start_mono_ms: i64,
+) -> Vec<ScheduledCommand> {
+    let mut scheduled_commands: Vec<_> = commands
         .map(|command| ScheduledCommand {
             run_at_local_mono_ms: local_start_mono_ms + command.at_ms as i64,
             command,
@@ -194,7 +216,7 @@ pub fn queue_commands(
         .collect();
 
     scheduled_commands.sort_by_key(|scheduled| scheduled.run_at_local_mono_ms);
-    Ok(scheduled_commands)
+    scheduled_commands
 }
 
 pub fn normalize_led_leases(

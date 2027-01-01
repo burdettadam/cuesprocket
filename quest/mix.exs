@@ -4,7 +4,7 @@ defmodule CueSprocket.MixProject do
   def application, do: [extra_applications: [:crypto]]
 
   def project do
-    [app: :cuesprocket, version: "0.2.0-rc.6", elixir: "~> 1.14", deps: [],
+    [app: :cuesprocket, version: "0.2.0-rc.7", elixir: "~> 1.14", deps: [],
      package: [licenses: ["Apache-2.0"]]]
   end
 end
