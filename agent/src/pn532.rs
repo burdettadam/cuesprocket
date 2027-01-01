@@ -31,6 +31,7 @@ pub struct Pn532Scanner<P> {
     same_tag_rescan_ms: i64,
     stats: ReaderStats,
     failures: u8,
+    drain_bridge: bool,
     initialized: bool,
     inline_wakeup_pending: bool,
     init_timeout_count: u8,
@@ -90,6 +91,7 @@ where
             same_tag_rescan_ms: same_tag_rescan_ms.max(0),
             stats: ReaderStats::default(),
             failures: 0,
+            drain_bridge: false,
             initialized: false,
             inline_wakeup_pending: true,
             init_timeout_count: 0,
@@ -148,6 +150,17 @@ where
             .and_then(|_| self.port.flush())
             .map_err(|error| HardwareError::Driver(format!("PN532 write failed: {error}")))?;
 
+        // Some serial bridges retain the tail of a response until more
+        // bytes arrive. A read-only GetFirmwareVersion reply moves that tail
+        // through the FIFO without starting another passive search.
+        if self.drain_bridge {
+            thread::sleep(Duration::from_millis(16));
+            self.port
+                .write_all(&build_pn532_frame(&[PN532_HOST_TFI, 0x02]))
+                .and_then(|_| self.port.flush())
+                .map_err(|e| HardwareError::Driver(format!("PN532 drain write failed: {e}")))?;
+        }
+
         // Per-read timeouts alone never expire on a continuous noise stream.
         let mut input = ResponseBudget {
             port: &mut self.port,
@@ -160,6 +173,11 @@ where
         let response = loop {
             match read_pn532_frame(&mut input) {
                 Ok(Pn532Frame::Ack) => continue,
+                Ok(Pn532Frame::Data(bytes))
+                    if self.drain_bridge && bytes.starts_with(&[PN532_DEVICE_TFI, 0x03]) =>
+                {
+                    continue
+                }
                 // Drain late replies to other reader commands within the same
                 // byte/time budget. Never interpret them as a tag or absence.
                 Ok(Pn532Frame::Data(bytes))
@@ -216,6 +234,9 @@ where
         if self.failures >= 3 {
             self.initialized = false;
             self.inline_wakeup_pending = true;
+            if self.stats.stale > 0 {
+                self.drain_bridge = true;
+            }
             self.stats.reinitializations += 1;
             self.failures = 0;
         }
@@ -317,6 +338,9 @@ where
         if let Err(error) = self.ensure_initialized() {
             if is_pn532_poll_timeout(&error) || is_pn532_transient_poll_error(&error) {
                 self.inline_wakeup_pending = true;
+                if self.stats.stale > 0 || self.init_timeout_count >= 1 {
+                    self.drain_bridge = true;
+                }
                 if is_pn532_poll_timeout(&error) {
                     self.stats.timeouts += 1;
                 } else {
@@ -691,6 +715,27 @@ mod tests {
         assert_eq!(scanner.stats().targets, 3);
     }
     #[test]
+    fn delayed_bridge_drains_without_duplicate_search() {
+        let firmware = build_pn532_frame(&[PN532_DEVICE_TFI, 3, 0x32, 1, 6, 7]);
+        let stale = build_pn532_frame(&[PN532_DEVICE_TFI, 0x4B, 0]);
+        let mut scanner = Pn532Scanner::new(
+            FakeSerial::with_timeout_after_reads(stale),
+            "test".into(),
+            200,
+        );
+        assert!(scanner.poll_scan(0).unwrap().is_none());
+        assert!(scanner.drain_bridge);
+        let tag = build_pn532_frame(&[PN532_DEVICE_TFI, 0x4B, 1, 1, 0x44, 0, 0x20, 4, 1, 2, 3, 4]);
+        scanner
+            .port
+            .reads
+            .get_mut()
+            .extend([init_replies(), firmware, tag].concat());
+        assert!(scanner.poll_scan(250).unwrap().is_some());
+        assert_eq!(scanner.stats().polls, 1);
+        assert_eq!(scanner.stats().stale, 1);
+    }
+    #[test]
     fn bounded_configuration_is_sent_once() {
         let idle = build_pn532_frame(&[PN532_DEVICE_TFI, 0x4B, 0]);
         let reads = [init_replies(), idle.clone(), idle].concat();
@@ -919,6 +964,7 @@ mod tests {
         expected_writes.extend_from_slice(&expected_single_write);
         expected_writes.extend_from_slice(&expected_single_write);
         expected_writes.extend_from_slice(&expected_single_write);
+        expected_writes.extend(build_pn532_frame(&[PN532_HOST_TFI, 2]));
         assert_eq!(scanner.port.writes, expected_writes);
     }
 
