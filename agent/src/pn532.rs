@@ -33,6 +33,7 @@ pub struct Pn532Scanner<P> {
     failures: u8,
     drain_bridge: bool,
     primed: bool,
+    missing_reads: u8,
     initialized: bool,
     inline_wakeup_pending: bool,
     init_timeout_count: u8,
@@ -94,6 +95,7 @@ where
             failures: 0,
             drain_bridge: false,
             primed: false,
+            missing_reads: 0,
             initialized: false,
             inline_wakeup_pending: true,
             init_timeout_count: 0,
@@ -101,6 +103,13 @@ where
             present_last_seen_mono_ms: None,
             present_missing_since_mono_ms: None,
         }
+    }
+
+    /// Select the delayed FIFO startup path for a known buffered adapter.
+    /// Call immediately after opening. Unbuffered adapters retain auto-detection.
+    pub fn with_buffered_start(mut self) -> Self {
+        self.drain_bridge = true;
+        self
     }
 
     pub fn stats(&self) -> ReaderStats {
@@ -246,6 +255,7 @@ where
         } else {
             return Err(error);
         }
+        self.missing_reads = 0;
         self.present_missing_since_mono_ms = None;
         self.failures += 1;
         if self.failures >= 3 || self.drain_bridge {
@@ -264,17 +274,20 @@ where
     fn note_no_target(&mut self, now_mono_ms: i64) {
         if self.present_uid_hash.is_none() {
             self.present_last_seen_mono_ms = None;
+            self.missing_reads = 0;
             self.present_missing_since_mono_ms = None;
             return;
         }
 
+        self.missing_reads = self.missing_reads.saturating_add(1);
         if self.present_missing_since_mono_ms.is_none() {
             self.present_missing_since_mono_ms = Some(now_mono_ms);
         }
 
-        if self
-            .present_missing_since_mono_ms
-            .is_some_and(|missing_since| now_mono_ms - missing_since >= self.present_clear_ms)
+        if self.missing_reads >= 2
+            && self
+                .present_missing_since_mono_ms
+                .is_some_and(|missing_since| now_mono_ms - missing_since >= self.present_clear_ms)
         {
             self.clear_present_target();
         }
@@ -289,19 +302,23 @@ where
             return true;
         }
 
-        self.present_missing_since_mono_ms
-            .is_some_and(|missing_since| now_mono_ms - missing_since >= self.same_tag_rescan_ms)
+        self.missing_reads >= 2
+            && self
+                .present_missing_since_mono_ms
+                .is_some_and(|missing_since| now_mono_ms - missing_since >= self.same_tag_rescan_ms)
     }
 
     fn note_target(&mut self, now_mono_ms: i64, uid_hash: String) {
         self.present_uid_hash = Some(uid_hash);
         self.present_last_seen_mono_ms = Some(now_mono_ms);
+        self.missing_reads = 0;
         self.present_missing_since_mono_ms = None;
     }
 
     fn clear_present_target(&mut self) {
         self.present_uid_hash = None;
         self.present_last_seen_mono_ms = None;
+        self.missing_reads = 0;
         self.present_missing_since_mono_ms = None;
     }
 }
@@ -733,6 +750,19 @@ mod tests {
         assert_eq!(scanner.stats().targets, 3);
     }
     #[test]
+    fn single_miss_and_scheduling_gap_do_not_rearm() {
+        let tag = build_pn532_frame(&[PN532_DEVICE_TFI, 0x4B, 1, 1, 0x44, 0, 0x20, 4, 1, 2, 3, 4]);
+        let idle = build_pn532_frame(&[PN532_DEVICE_TFI, 0x4B, 0]);
+        let firmware = build_pn532_frame(&[PN532_DEVICE_TFI, 3, 0x32, 1, 6, 7]);
+        let reads = [init_replies(), firmware, tag.clone(), idle, tag].concat();
+        let mut reader = Pn532Scanner::new(FakeSerial::with_reads(reads), "test".into(), 120)
+            .with_buffered_start();
+        assert!(reader.poll_scan(0).unwrap().is_some());
+        assert!(reader.poll_scan(20).unwrap().is_none());
+        assert!(reader.poll_scan(300).unwrap().is_none());
+        assert_eq!(reader.stats().timeouts, 0);
+    }
+    #[test]
     fn delayed_bridge_pipelines_without_per_poll_probe() {
         let firmware = build_pn532_frame(&[PN532_DEVICE_TFI, 3, 0x32, 1, 6, 7]);
         let stale = build_pn532_frame(&[PN532_DEVICE_TFI, 0x4B, 0]);
@@ -1144,6 +1174,7 @@ mod tests {
                 .chain(PN532_ACK_FRAME)
                 .chain(scan_response.clone())
                 .chain(PN532_ACK_FRAME)
+                .chain(no_target_response.clone())
                 .chain(no_target_response)
                 .chain(PN532_ACK_FRAME)
                 .chain(scan_response)
@@ -1153,6 +1184,7 @@ mod tests {
 
         assert!(scanner.poll_scan(1_000).unwrap().is_some());
         assert_eq!(scanner.poll_scan(1_100).unwrap(), None);
+        assert_eq!(scanner.poll_scan(1_120).unwrap(), None);
         assert!(scanner.poll_scan(2_500).unwrap().is_some());
     }
 
@@ -1181,6 +1213,7 @@ mod tests {
                 .chain(PN532_ACK_FRAME)
                 .chain(scan_response.clone())
                 .chain(PN532_ACK_FRAME)
+                .chain(no_target_response.clone())
                 .chain(no_target_response)
                 .chain(PN532_ACK_FRAME)
                 .chain(scan_response)
@@ -1191,6 +1224,7 @@ mod tests {
 
         assert!(scanner.poll_scan(1_000).unwrap().is_some());
         assert_eq!(scanner.poll_scan(1_100).unwrap(), None);
+        assert_eq!(scanner.poll_scan(1_120).unwrap(), None);
         assert!(scanner.poll_scan(1_300).unwrap().is_some());
     }
 
