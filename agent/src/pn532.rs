@@ -32,6 +32,7 @@ pub struct Pn532Scanner<P> {
     stats: ReaderStats,
     failures: u8,
     drain_bridge: bool,
+    primed: bool,
     initialized: bool,
     inline_wakeup_pending: bool,
     init_timeout_count: u8,
@@ -92,6 +93,7 @@ where
             stats: ReaderStats::default(),
             failures: 0,
             drain_bridge: false,
+            primed: false,
             initialized: false,
             inline_wakeup_pending: true,
             init_timeout_count: 0,
@@ -150,17 +152,30 @@ where
             .and_then(|_| self.port.flush())
             .map_err(|error| HardwareError::Driver(format!("PN532 write failed: {error}")))?;
 
-        // Some serial bridges retain the tail of a response until more
-        // bytes arrive. A read-only GetFirmwareVersion reply moves that tail
-        // through the FIFO without starting another passive search.
-        if self.drain_bridge {
+        if self.drain_bridge && command != 0x4A {
+            // Only setup commands need a read-only FIFO drain.
             thread::sleep(Duration::from_millis(16));
             self.port
                 .write_all(&build_pn532_frame(&[PN532_HOST_TFI, 0x02]))
                 .and_then(|_| self.port.flush())
                 .map_err(|e| HardwareError::Driver(format!("PN532 drain write failed: {e}")))?;
         }
+        if self.drain_bridge && command == 0x4A && !self.primed {
+            // On delayed USB bridges the last setup drain is the boundary
+            // marker. Its tail arrives with the first search response. An
+            // ACK alone is insufficient; sending early cancels selection.
+            self.read_response(0x02)?;
+            self.port
+                .write_all(&frame)
+                .and_then(|_| self.port.flush())
+                .map_err(|e| HardwareError::Driver(format!("PN532 prime failed: {e}")))?;
+            self.primed = true;
+        }
+        // Each subsequent search releases the preceding complete reply.
+        self.read_response(command)
+    }
 
+    fn read_response(&mut self, command: u8) -> HardwareResult<Vec<u8>> {
         // Per-read timeouts alone never expire on a continuous noise stream.
         let mut input = ResponseBudget {
             port: &mut self.port,
@@ -174,7 +189,9 @@ where
             match read_pn532_frame(&mut input) {
                 Ok(Pn532Frame::Ack) => continue,
                 Ok(Pn532Frame::Data(bytes))
-                    if self.drain_bridge && bytes.starts_with(&[PN532_DEVICE_TFI, 0x03]) =>
+                    if command != 0x02
+                        && self.drain_bridge
+                        && bytes.starts_with(&[PN532_DEVICE_TFI, 0x03]) =>
                 {
                     continue
                 }
@@ -231,7 +248,8 @@ where
         }
         self.present_missing_since_mono_ms = None;
         self.failures += 1;
-        if self.failures >= 3 {
+        if self.failures >= 3 || self.drain_bridge {
+            self.primed = false;
             self.initialized = false;
             self.inline_wakeup_pending = true;
             if self.stats.stale > 0 {
@@ -715,7 +733,7 @@ mod tests {
         assert_eq!(scanner.stats().targets, 3);
     }
     #[test]
-    fn delayed_bridge_drains_without_duplicate_search() {
+    fn delayed_bridge_pipelines_without_per_poll_probe() {
         let firmware = build_pn532_frame(&[PN532_DEVICE_TFI, 3, 0x32, 1, 6, 7]);
         let stale = build_pn532_frame(&[PN532_DEVICE_TFI, 0x4B, 0]);
         let mut scanner = Pn532Scanner::new(
@@ -734,6 +752,19 @@ mod tests {
         assert!(scanner.poll_scan(250).unwrap().is_some());
         assert_eq!(scanner.stats().polls, 1);
         assert_eq!(scanner.stats().stale, 1);
+        let offset = scanner.port.writes.len();
+        scanner
+            .port
+            .reads
+            .get_mut()
+            .extend(build_pn532_frame(&[PN532_DEVICE_TFI, 0x4B, 0]));
+        assert!(scanner.poll_scan(280).unwrap().is_none());
+        assert_eq!(
+            &scanner.port.writes[offset..],
+            build_pn532_frame(&[PN532_HOST_TFI, 0x4A, 1, 0])
+        );
+        assert!(scanner.poll_scan(310).unwrap().is_none());
+        assert!(!scanner.primed && !scanner.initialized);
     }
     #[test]
     fn bounded_configuration_is_sent_once() {
